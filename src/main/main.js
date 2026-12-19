@@ -39,7 +39,7 @@ const {
   writeStudioSettings,
 } = require("./profileManager");
 const { WarpTunnelManager } = require("./warpTunnel");
-const { UrnetworkManager } = require("./urnetwork");
+const { UrnetworkManager, probeHttpConnect } = require("./urnetwork");
 
 let mainWindow = null;
 let autoRotateTimer = null;
@@ -103,16 +103,16 @@ async function performRotationByStrategy() {
     } else {
       pushLog(`[urnetwork] fallback (${urRes.reason})`);
       let cliRes = await rotateWarp();
-      if (cliRes.installed && cliRes.ok) {
-        activeBuiltInWarpUrl = cliRes.proxyUrl || "";
+      if (cliRes.installed && cliRes.ok && cliRes.proxyUrl && (await probeHttpConnect(cliRes.proxyUrl, "opencode.ai:443", 3000))) {
+        activeBuiltInWarpUrl = cliRes.proxyUrl;
         const snap = ipTokenTracker.onIpRotated();
         if (mainWindow && !mainWindow.isDestroyed()) {
           mainWindow.webContents.send("studio:tokenStats", snap);
         }
-        details.push(`warp-cli -> ${activeBuiltInWarpUrl || "reconnected"}`);
+        details.push(`warp-cli -> ${activeBuiltInWarpUrl}`);
       } else if (warpTunnel.isAvailable()) {
         const res = await warpTunnel.rotate();
-        if (res.ok) {
+        if (res.ok && res.httpUrl && (await probeHttpConnect(res.httpUrl, "opencode.ai:443", 3000))) {
           activeBuiltInWarpUrl = res.httpUrl;
           const snap = ipTokenTracker.onIpRotated();
           if (mainWindow && !mainWindow.isDestroyed()) {
@@ -120,10 +120,12 @@ async function performRotationByStrategy() {
           }
           details.push(`warp-1.1.1.1 -> ${res.httpUrl}`);
         } else {
-          details.push(`warp-1.1.1.1 failed (${res.reason})`);
+          activeBuiltInWarpUrl = "";
+          details.push(`warp-1.1.1.1 unreachable (${res.reason || "probe failed"})`);
         }
       } else {
-        details.push(`warp-cli -> ${cliRes.output}`);
+        activeBuiltInWarpUrl = "";
+        details.push(`fallback skipped (no reachable warp proxy)`);
       }
     }
   }
