@@ -486,6 +486,31 @@ window.addEventListener("keydown", (ev) => {
   }
 });
 
+document.getElementById("btnResetApp").addEventListener("click", async () => {
+  if (ytPlayer && ytReady) ytPlayer.pauseVideo();
+  ytPlayerHost.classList.add("hidden");
+  bgVideo.pause();
+  bgAudio.pause();
+  bgVideo.removeAttribute("src");
+  bgAudio.removeAttribute("src");
+  bgVideo.classList.add("hidden");
+
+  activeMediaMode = "none";
+  hasSeparateAudio = false;
+  pendingResumeTime = 0;
+  inpYoutubeUrl.value = "";
+  txtAgentsMd.value = "";
+  syncAgentsToggleUi(false);
+  applyVideoEnabledState(false, false);
+  lblVideoTime.textContent = "00:00 / 00:00";
+  rngVideoSeek.value = "0";
+  videoProgressText.textContent = "Đã reset sạch về mặc định.";
+  loadedWebviewUrl = "";
+
+  const res = await window.studioApi.resetApp();
+  if (res && res.tokenStats) renderTokenStats(res.tokenStats);
+});
+
 window.studioApi.onServerStatus(renderServerStatus);
 window.studioApi.onTokenStats(renderTokenStats);
 window.studioApi.onStreamReady((payload) => {

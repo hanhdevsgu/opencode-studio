@@ -32,6 +32,7 @@ const {
   readAgentsMdText,
   readOpenCodeConfigText,
   readStudioSettings,
+  resetProfileToClean,
   syncActiveAgentsMd,
   writeOpenCodeConfigText,
   writeStudioSettings,
@@ -455,6 +456,20 @@ async function refreshAndBroadcastTokenStats() {
 }
 
 ipcMain.handle("studio:getTokenStats", async () => refreshAndBroadcastTokenStats());
+
+ipcMain.handle("studio:resetApp", async () => {
+  cachedStartupStream = null;
+  settings = resetProfileToClean();
+  ipTokenTracker.trackedIps = 1;
+  ipTokenTracker.baseline = { ...ipTokenTracker.latestAllTime };
+  await serverManager.start({
+    port: settings.port,
+    cliPathOverride: settings.cliPathOverride,
+    proxyRotator: getEffectiveProxyRotator(),
+  });
+  const snap = await refreshAndBroadcastTokenStats();
+  return { settings, tokenStats: snap };
+});
 
 app.whenReady().then(async () => {
   session.defaultSession.webRequest.onBeforeSendHeaders(

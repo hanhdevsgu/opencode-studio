@@ -28,14 +28,14 @@ const DEFAULT_STUDIO_SETTINGS = {
   proxiesRaw: "",
   agentsEnabled: false,
   cliPathOverride: "",
-  videoEnabled: true,
+  videoEnabled: false,
   videoOpacity: 0.28,
   videoVolume: 0.25,
   videoMuted: false,
   videoTime: 0,
   videoPathOverride: "",
-  youtubeVideoId: "Eta3THJfNgE",
-  lastYoutubeUrl: "https://www.youtube.com/watch?v=Eta3THJfNgE",
+  youtubeVideoId: "",
+  lastYoutubeUrl: "",
 };
 
 function ensureProfileDirs() {
@@ -142,6 +142,20 @@ function ensureServiceAuth(port = 28900) {
   return data.password;
 }
 
+function resetProfileToClean() {
+  ensureProfileDirs();
+  fs.writeFileSync(
+    path.join(OPENCODE_CONFIG_DIR, "opencode.json"),
+    JSON.stringify(DEFAULT_OPENCODE_CONFIG, null, 2) + "\n",
+    "utf8"
+  );
+  if (fs.existsSync(AGENTS_DRAFT_PATH)) fs.unlinkSync(AGENTS_DRAFT_PATH);
+  if (fs.existsSync(ACTIVE_AGENTS_PATH)) fs.unlinkSync(ACTIVE_AGENTS_PATH);
+  const resetSettings = { ...DEFAULT_STUDIO_SETTINGS };
+  fs.writeFileSync(STUDIO_SETTINGS_PATH, JSON.stringify(resetSettings, null, 2) + "\n", "utf8");
+  return resetSettings;
+}
+
 module.exports = {
   PROFILE_ROOT,
   OPENCODE_CONFIG_DIR,
@@ -155,4 +169,5 @@ module.exports = {
   readAgentsMdText,
   writeAgentsMdText,
   syncActiveAgentsMd,
+  resetProfileToClean,
 };
