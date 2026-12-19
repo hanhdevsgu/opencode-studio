@@ -388,7 +388,10 @@ webview.addEventListener("dom-ready", () => {
             const cancelBtn = btns.find((b) => b.textContent && b.textContent.trim() === "Cancel");
             if (selectBtn && cancelBtn && dlg.textContent && dlg.textContent.includes("Open project")) {
               dlg.dataset.studioHandled = "1";
-              cancelBtn.click();
+              window.__studioActiveDirDialog = dlg;
+              dlg.style.opacity = "0";
+              dlg.style.pointerEvents = "none";
+              if (dlg.parentElement) dlg.parentElement.style.opacity = "0";
               console.debug("__STUDIO_OPEN_PROJECT__");
               break;
             }
@@ -396,6 +399,39 @@ webview.addEventListener("dom-ready", () => {
         };
         const obs = new MutationObserver(interceptWebDirPicker);
         obs.observe(document.body, { childList: true, subtree: true });
+
+        window.__studioApplyPickedFolder = async (folderPath) => {
+          const dlg = window.__studioActiveDirDialog;
+          window.__studioActiveDirDialog = null;
+          if (!dlg || !dlg.isConnected) return false;
+          const btns = Array.from(dlg.querySelectorAll("button"));
+          const selectBtn = btns.find((b) => b.textContent && b.textContent.trim() === "Select folder");
+          const cancelBtn = btns.find((b) => b.textContent && b.textContent.trim() === "Cancel");
+          if (!folderPath) {
+            if (cancelBtn) cancelBtn.click();
+            return false;
+          }
+          const inp = dlg.querySelector("input");
+          if (inp) {
+            const setter = Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, "value").set;
+            setter.call(inp, folderPath);
+            inp.dispatchEvent(new Event("input", { bubbles: true }));
+            inp.dispatchEvent(new Event("change", { bubbles: true }));
+          }
+          const deadline = Date.now() + 1200;
+          while (Date.now() < deadline) {
+            if (selectBtn && !selectBtn.disabled && dlg.textContent && dlg.textContent.includes(folderPath)) {
+              break;
+            }
+            await new Promise((r) => setTimeout(r, 40));
+          }
+          if (selectBtn && !selectBtn.disabled) {
+            selectBtn.click();
+            return true;
+          }
+          if (cancelBtn) cancelBtn.click();
+          return false;
+        };
       }
     `)
     .catch(() => {});
@@ -410,7 +446,11 @@ webview.addEventListener("console-message", async (ev) => {
     pickingProjectFolder = true;
     try {
       const picked = await window.studioApi.pickProjectFolder();
-      if (picked && picked.encoded) {
+      const folderPath = picked && picked.folderPath ? picked.folderPath : "";
+      const applied = await webview.executeJavaScript(
+        `window.__studioApplyPickedFolder(${JSON.stringify(folderPath)});`
+      );
+      if (!applied && picked && picked.encoded) {
         await webview.executeJavaScript(
           `window.location.assign(${JSON.stringify(`/${picked.encoded}/session`)});`
         );
