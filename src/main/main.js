@@ -42,6 +42,7 @@ const { WarpTunnelManager } = require("./warpTunnel");
 const { UrnetworkManager, LocalProxyRelay, probeHttpConnect } = require("./urnetwork");
 const { PublicProxyPool, verifyProxyForOpenCode } = require("./publicProxyPool");
 const { PsiphonManager } = require("./psiphonTunnel");
+const { checkGitAutoUpdate } = require("./gitAutoUpdate");
 
 let mainWindow = null;
 let autoRotateTimer = null;
@@ -811,6 +812,15 @@ ipcMain.handle("studio:resetApp", async () => {
 });
 
 app.whenReady().then(async () => {
+  if (!process.env.OPENCODE_SKIP_AUTO_UPDATE) {
+    const upd = await checkGitAutoUpdate(app.getAppPath(), (line) => pushLog(line)).catch(() => ({ updated: false }));
+    if (upd.updated) {
+      app.relaunch({ env: { ...process.env, OPENCODE_SKIP_AUTO_UPDATE: "1" } });
+      app.exit(0);
+      return;
+    }
+  }
+
   session.defaultSession.webRequest.onBeforeSendHeaders(
     { urls: ["https://www.youtube.com/*", "https://www.youtube-nocookie.com/*"] },
     (details, callback) => {

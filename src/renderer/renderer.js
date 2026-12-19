@@ -350,14 +350,20 @@ rngVideoSeek.addEventListener("change", () => {
   isSeeking = false;
 });
 
+let lastMediaToggleAt = 0;
 function toggleMediaPlayPause() {
   if (!videoEnabledState || activeMediaMode === "none") return;
-  const { paused } = getActiveMediaTimes();
+  const now = Date.now();
+  if (now - lastMediaToggleAt < 120) return;
+  lastMediaToggleAt = now;
+
   if (activeMediaMode === "youtube" && ytPlayer && ytReady) {
-    if (paused) ytPlayer.playVideo();
-    else ytPlayer.pauseVideo();
+    const st = typeof ytPlayer.getPlayerState === "function" ? ytPlayer.getPlayerState() : 2;
+    const isPlayingOrBuffering = st === 1 || st === 3;
+    if (isPlayingOrBuffering) ytPlayer.pauseVideo();
+    else ytPlayer.playVideo();
   } else if (activeMediaMode === "local") {
-    if (paused) {
+    if (bgVideo.paused) {
       bgVideo.play().catch(() => {});
       if (hasSeparateAudio && bgAudio.src) bgAudio.play().catch(() => {});
     } else {
@@ -375,8 +381,11 @@ webview.addEventListener("dom-ready", () => {
     .executeJavaScript(`
       if (!window.__studioClickBound) {
         window.__studioClickBound = true;
-        document.addEventListener("dblclick", (ev) => {
-          if (ev.target && ev.target.closest && ev.target.closest("button, a, input, textarea, select, [role='button'], [contenteditable]")) return;
+        document.addEventListener("click", (ev) => {
+          if (ev.button !== 0) return;
+          if (ev.target && ev.target.closest && ev.target.closest("button, a, input, textarea, select, [role='button'], [role='menuitem'], [role='option'], [contenteditable], summary, label")) return;
+          const sel = window.getSelection && window.getSelection().toString();
+          if (sel && sel.length > 0) return;
           console.debug("__STUDIO_TOGGLE_MEDIA__");
         }, true);
 

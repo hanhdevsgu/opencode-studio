@@ -4,7 +4,7 @@
   "description": "Standalone OpenCode desktop wrapper with animated UI, isolated profile, and proxy/WARP IP rotation.",
   "main": "src/main/main.js",
   "scripts": {
-    "start": "electron .",
+    "start": "node scripts/launch.js",
     "test": "node --test tests/*.test.js"
   },
   "keywords": [

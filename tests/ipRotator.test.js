@@ -13,6 +13,7 @@ const { sumStatsTokens, formatTokenCount, IpTokenTracker } = require("../src/mai
 const { buildUrnetworkProxyUrl, selectUrnetworkLocations, LocalProxyRelay } = require("../src/main/urnetwork");
 const { PsiphonManager, DEFAULT_REGIONS } = require("../src/main/psiphonTunnel");
 const { verifyProxyForOpenCode } = require("../src/main/publicProxyPool");
+const { checkGitAutoUpdate } = require("../src/main/gitAutoUpdate");
 
 test("parseProxyList validates, normalizes, deduplicates, and separates invalid entries", () => {
   const input = [
@@ -209,4 +210,10 @@ test("verifyProxyForOpenCode rejects empty or invalid proxy URLs", async () => {
   assert.equal(empty.ok, false);
   const bad = await verifyProxyForOpenCode("not-a-url");
   assert.equal(bad.ok, false);
+});
+
+test("checkGitAutoUpdate safely skips non-git directories", async () => {
+  const res = await checkGitAutoUpdate("C:\\nonexistent\\repo-dir");
+  assert.equal(res.updated, false);
+  assert.equal(res.reason, "not-a-git-repo");
 });
