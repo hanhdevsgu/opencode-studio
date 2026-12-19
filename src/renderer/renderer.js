@@ -444,7 +444,6 @@ webview.addEventListener("console-message", async (ev) => {
   }
   if (ev.message === "__STUDIO_OPEN_PROJECT__" && !pickingProjectFolder) {
     pickingProjectFolder = true;
-    webview.style.opacity = "0";
     try {
       const picked = await window.studioApi.pickProjectFolder();
       const folderPath = picked && picked.folderPath ? picked.folderPath : "";
@@ -466,7 +465,6 @@ webview.addEventListener("console-message", async (ev) => {
         iy: rects.iy,
       });
     } finally {
-      webview.style.opacity = "1";
       pickingProjectFolder = false;
     }
   }

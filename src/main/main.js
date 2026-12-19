@@ -495,15 +495,15 @@ ipcMain.handle("studio:applyPickedFolderToWebview", async (_ev, payload) => {
   wc.focus();
   wc.sendInputEvent({ type: "mouseDown", x: ix, y: iy, button: "left", clickCount: 1 });
   wc.sendInputEvent({ type: "mouseUp", x: ix, y: iy, button: "left", clickCount: 1 });
-  await new Promise((r) => setTimeout(r, 120));
+  await new Promise((r) => setTimeout(r, 50));
   wc.sendInputEvent({ type: "keyDown", keyCode: "a", modifiers: ["control"] });
   wc.sendInputEvent({ type: "keyUp", keyCode: "a", modifiers: ["control"] });
-  await new Promise((r) => setTimeout(r, 60));
+  await new Promise((r) => setTimeout(r, 30));
   await wc.insertText(folderPath);
-  await new Promise((r) => setTimeout(r, 300));
+  await new Promise((r) => setTimeout(r, 120));
   wc.sendInputEvent({ type: "keyDown", keyCode: "Return" });
   wc.sendInputEvent({ type: "keyUp", keyCode: "Return" });
-  await new Promise((r) => setTimeout(r, 550));
+  await new Promise((r) => setTimeout(r, 250));
   const selPos = await wc
     .executeJavaScript(`
       (() => {
