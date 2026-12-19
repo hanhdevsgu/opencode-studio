@@ -380,26 +380,7 @@ webview.addEventListener("dom-ready", () => {
           console.debug("__STUDIO_TOGGLE_MEDIA__");
         }, true);
 
-        let lastRateCheck = 0;
-        let lastRateEmit = 0;
-        let lastRateCount = 0;
-        const rateLimitRe = /FreeTierError|FreeUsageLimitError|You've used today's free messages|too many requests|rate[_ -]?limit|quota[_ -]?exceeded|insufficient_quota|usage limit|free limit|\\bstatus(?:Code)?[:=\\s]+429\\b/gi;
-        const checkRateLimitUi = () => {
-          const now = Date.now();
-          if (now - lastRateCheck < 500) return;
-          lastRateCheck = now;
-          const txt = (document.body && document.body.innerText) ? document.body.innerText : "";
-          if (!txt) return;
-          const hits = txt.match(rateLimitRe);
-          const count = hits ? hits.length : 0;
-          if (count > lastRateCount && now - lastRateEmit >= 6000) {
-            lastRateCount = count;
-            lastRateEmit = now;
-            console.debug("__STUDIO_RATE_LIMIT__");
-          } else if (count < lastRateCount) {
-            lastRateCount = count;
-          }
-        };
+        const checkRateLimitUi = () => {};
 
         let lastAddTriggerAt = 0;
         const triggerNativeAdd = (ev) => {
