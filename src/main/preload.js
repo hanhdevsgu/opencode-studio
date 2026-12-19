@@ -16,8 +16,6 @@ contextBridge.exposeInMainWorld("studioApi", {
   saveOpenCodeConfig: (text) => ipcRenderer.invoke("studio:saveOpenCodeConfig", text),
   saveAgentsMd: (payload) => ipcRenderer.invoke("studio:saveAgentsMd", payload),
   pickAgentsFile: () => ipcRenderer.invoke("studio:pickAgentsFile"),
-  saveApiKeys: (rawText) => ipcRenderer.invoke("studio:saveApiKeys", rawText),
-  pickApiKeysFile: () => ipcRenderer.invoke("studio:pickApiKeysFile"),
   openExternalUrl: (url) => ipcRenderer.invoke("studio:openExternalUrl", url),
   pickCliPath: () => ipcRenderer.invoke("studio:pickCliPath"),
   setYoutubeVideo: (url) => ipcRenderer.invoke("studio:setYoutubeVideo", url),

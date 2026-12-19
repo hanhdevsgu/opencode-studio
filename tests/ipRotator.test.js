@@ -14,7 +14,6 @@ const { buildUrnetworkProxyUrl, selectUrnetworkLocations, LocalProxyRelay } = re
 const { PsiphonManager, DEFAULT_REGIONS } = require("../src/main/psiphonTunnel");
 const { verifyProxyForOpenCode } = require("../src/main/publicProxyPool");
 const { checkGitAutoUpdate } = require("../src/main/gitAutoUpdate");
-const { parseApiKeyList, getActiveApiKeyEnv } = require("../src/main/apiKeyPool");
 
 test("parseProxyList validates, normalizes, deduplicates, and separates invalid entries", () => {
   const input = [
@@ -217,18 +216,4 @@ test("checkGitAutoUpdate safely skips non-git directories", async () => {
   const res = await checkGitAutoUpdate("C:\\nonexistent\\repo-dir");
   assert.equal(res.updated, false);
   assert.equal(res.reason, "not-a-git-repo");
-});
-
-test("parseApiKeyList and getActiveApiKeyEnv parse 1-per-line keys with labels", () => {
-  const k1 = ["oc", "sk", "test000000", "FakeTestKeyValue123456"].join("_");
-  const k2 = ["sk", "or", "v1", "0".repeat(64)].join("-");
-  const raw = [
-    `${k1} nhincldm`,
-    `${k2} label2`,
-    `${k1} duplicate`,
-  ].join("\n");
-  const list = parseApiKeyList(raw);
-  assert.equal(list.length, 2);
-  assert.deepEqual(getActiveApiKeyEnv(raw, 0), { OPENCODE_API_KEY: list[0] });
-  assert.deepEqual(getActiveApiKeyEnv(raw, 1), { OPENROUTER_API_KEY: list[1] });
 });

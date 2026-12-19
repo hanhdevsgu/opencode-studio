@@ -7,11 +7,9 @@ const {
   DATA_HOME,
   OPENCODE_CONFIG_DIR,
   STATE_HOME,
-  STUDIO_SETTINGS_PATH,
   ensureServiceAuth,
   getIsolatedXdgEnv,
 } = require("./profileManager");
-const { getActiveApiKeyEnv } = require("./apiKeyPool");
 
 const WARM_META_PATH = path.join(STATE_HOME, "opencode", "warm-meta.json");
 const STATE_SERVICE_JSON_PATH = path.join(STATE_HOME, "opencode", "service.json");
@@ -259,19 +257,8 @@ class OpenCodeServerManager {
     this.status = "starting";
     this.emitStatus();
 
-    let keyEnv = {};
-    try {
-      if (fs.existsSync(STUDIO_SETTINGS_PATH)) {
-        const s = JSON.parse(fs.readFileSync(STUDIO_SETTINGS_PATH, "utf8"));
-        keyEnv = getActiveApiKeyEnv(s?.apiKeysRaw || "", s?.apiKeyIndex || 0);
-      }
-    } catch {
-      // ignore
-    }
-
     const env = {
       ...proxiedEnv,
-      ...keyEnv,
       OPENCODE_CONFIG_DIR,
       OPENCODE_DISABLE_AUTOUPDATE: "1",
       OPENCODE_DISABLE_CLAUDE_CODE: "1",
