@@ -36,19 +36,46 @@ const chkLogAutoScroll = document.getElementById("chkLogAutoScroll");
 
 let currentServerUrl = "http://127.0.0.1:28900";
 let loadedWebviewUrl = "";
+let wallpaperDataUrl = "";
 const allLogs = [];
 
-webview.addEventListener("dom-ready", () => {
-  webview
-    .insertCSS(`
-      html, body {
-        background: transparent !important;
+async function getWallpaperDataUrl() {
+  if (wallpaperDataUrl) return wallpaperDataUrl;
+  const res = await fetch("assets/puppy-bg.jpg");
+  const blob = await res.blob();
+  wallpaperDataUrl = await new Promise((resolve) => {
+    const reader = new FileReader();
+    reader.onloadend = () => resolve(String(reader.result || ""));
+    reader.readAsDataURL(blob);
+  });
+  return wallpaperDataUrl;
+}
+
+webview.addEventListener("dom-ready", async () => {
+  try {
+    const bgUrl = await getWallpaperDataUrl();
+    await webview.insertCSS(`
+      @keyframes studioBgDrift {
+        0% { transform: scale(1.04) translate3d(0px, 0px, 0); }
+        100% { transform: scale(1.12) translate3d(-16px, -10px, 0); }
       }
-      #app, #root, main, .app, [data-component="app"], [data-slot="app"] {
-        background-color: rgba(10, 12, 18, 0.58) !important;
+      body::after {
+        content: "" !important;
+        position: fixed !important;
+        inset: 0 !important;
+        z-index: 99998 !important;
+        pointer-events: none !important;
+        background-image: url("${bgUrl}") !important;
+        background-size: cover !important;
+        background-position: center center !important;
+        opacity: 0.22 !important;
+        mix-blend-mode: screen !important;
+        animation: studioBgDrift 22s ease-in-out infinite alternate !important;
       }
-    `)
-    .catch(() => {});
+    `);
+  } catch {
+    // ignore if webview reloaded mid-flight
+  }
 });
 
 function openModal(id) {

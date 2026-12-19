@@ -107,45 +107,34 @@ body {
   background: radial-gradient(circle at 50% 45%, rgba(56, 189, 248, 0.08), transparent 60%);
 }
 
-/* Animated SVG Cat Mascot */
-.kitty-badge {
-  width: 26px;
-  height: 26px;
+/* OpenCode Icon Badge & Loader */
+.oc-badge {
+  width: 24px;
+  height: 24px;
   display: grid;
   place-items: center;
   border-radius: 50%;
-  background: rgba(56, 189, 248, 0.12);
-  border: 1px solid rgba(56, 189, 248, 0.35);
+  overflow: hidden;
+  border: 1px solid rgba(251, 191, 36, 0.35);
+  box-shadow: 0 0 12px rgba(251, 191, 36, 0.2);
 }
 
-.kitty-svg {
+.oc-badge img {
   width: 22px;
   height: 22px;
-  overflow: visible;
+  object-fit: cover;
+  border-radius: 50%;
 }
 
-.kitty-big {
-  width: 78px;
-  height: 78px;
-  filter: drop-shadow(0 0 18px rgba(56, 189, 248, 0.35));
+.loader-icon {
+  width: 64px;
+  height: 64px;
+  border-radius: 16px;
+  animation: kittyFloat 2.4s ease-in-out infinite;
+  filter: drop-shadow(0 0 18px rgba(251, 191, 36, 0.3));
 }
 
-.kitty-body {
-  animation: kittyFloat 3s ease-in-out infinite;
-  transform-origin: center;
-}
-
-.kitty-tail {
-  animation: kittyTail 1.6s ease-in-out infinite alternate;
-  transform-origin: 47px 46px;
-}
-
-.kitty-eyes {
-  animation: kittyBlink 4.2s infinite;
-  transform-origin: 32px 30px;
-}
-
-.hud-pill.rotating .kitty-body {
+.hud-pill.rotating .oc-badge img {
   animation: kittySpin 0.9s linear infinite;
 }
 
