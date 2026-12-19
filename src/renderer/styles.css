@@ -91,6 +91,35 @@ body {
   background: transparent;
 }
 
+.bg-video {
+  position: fixed;
+  inset: 0;
+  z-index: 2;
+  width: 100vw;
+  height: 100vh;
+  object-fit: cover;
+  pointer-events: none;
+  opacity: 0.24;
+  mix-blend-mode: screen;
+}
+
+.vol-wrap {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+}
+
+.vol-btn {
+  padding: 4px 8px;
+  font-size: 11.5px;
+}
+
+.vol-slider {
+  width: 58px;
+  accent-color: #38bdf8;
+  cursor: pointer;
+}
+
 .hidden {
   display: none !important;
 }

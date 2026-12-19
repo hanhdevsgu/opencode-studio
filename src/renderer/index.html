@@ -5,7 +5,7 @@
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <meta
       http-equiv="Content-Security-Policy"
-      content="default-src 'self'; style-src 'self' 'unsafe-inline'; script-src 'self'; frame-src http://127.0.0.1:*; child-src http://127.0.0.1:*;"
+      content="default-src 'self'; media-src 'self' file:; style-src 'self' 'unsafe-inline'; script-src 'self'; frame-src http://127.0.0.1:*; child-src http://127.0.0.1:*;"
     />
     <title>OpenCode Studio</title>
     <link rel="stylesheet" href="styles.css" />
@@ -23,6 +23,7 @@
         <div id="placeholderText">Starting OpenCode server...</div>
       </div>
       <webview id="opencodeWebview" class="webview hidden" allowpopups allowtransparency></webview>
+      <video id="bgVideo" class="bg-video hidden" autoplay loop playsinline></video>
     </main>
 
     <!-- Compact Polished HUD Pill (top-right) -->
@@ -35,6 +36,13 @@
         <span id="serverDot" class="dot"></span>
         <span id="serverStatusText">Starting</span>
       </button>
+
+      <div class="pill-sep"></div>
+
+      <div class="vol-wrap" title="Background Video Volume">
+        <button id="btnMuteToggle" class="pill-btn vol-btn">Vol</button>
+        <input id="rngVolume" class="vol-slider" type="range" min="0" max="100" value="25" />
+      </div>
 
       <div class="pill-sep"></div>
 

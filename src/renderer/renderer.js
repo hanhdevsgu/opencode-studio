@@ -6,6 +6,9 @@ const pillIpText = document.getElementById("pillIpText");
 const publicIpText = document.getElementById("publicIpText");
 
 const webview = document.getElementById("opencodeWebview");
+const bgVideo = document.getElementById("bgVideo");
+const btnMuteToggle = document.getElementById("btnMuteToggle");
+const rngVolume = document.getElementById("rngVolume");
 const webviewPlaceholder = document.getElementById("webviewPlaceholder");
 const placeholderText = document.getElementById("placeholderText");
 
@@ -37,6 +40,7 @@ const chkLogAutoScroll = document.getElementById("chkLogAutoScroll");
 let currentServerUrl = "http://127.0.0.1:28900";
 let loadedWebviewUrl = "";
 let wallpaperDataUrl = "";
+let hasBgVideo = false;
 const allLogs = [];
 
 async function getWallpaperDataUrl() {
@@ -52,6 +56,7 @@ async function getWallpaperDataUrl() {
 }
 
 webview.addEventListener("dom-ready", async () => {
+  if (hasBgVideo) return;
   try {
     const bgUrl = await getWallpaperDataUrl();
     await webview.insertCSS(`
@@ -383,6 +388,36 @@ window.studioApi.onLog(appendLog);
   for (const line of boot.logs || []) {
     allLogs.push(line);
   }
+  if (boot.bgVideoUrl) {
+    hasBgVideo = true;
+    bgVideo.src = boot.bgVideoUrl;
+    bgVideo.volume = Math.min(1, Math.max(0, Number(boot.settings.videoVolume ?? 0.25)));
+    bgVideo.muted = Boolean(boot.settings.videoMuted);
+    rngVolume.value = Math.round(bgVideo.volume * 100);
+    btnMuteToggle.textContent = bgVideo.muted || bgVideo.volume === 0 ? "Muted" : `Vol ${rngVolume.value}%`;
+    bgVideo.classList.remove("hidden");
+    bgVideo.play().catch(() => {});
+  }
   renderServerStatus(boot.serverStatus);
   void window.studioApi.checkPublicIp().then(renderIpBadge);
 })();
+
+function persistAudioSettings() {
+  btnMuteToggle.textContent = bgVideo.muted || bgVideo.volume === 0 ? "Muted" : `Vol ${Math.round(bgVideo.volume * 100)}%`;
+  void window.studioApi.saveSettings({
+    videoVolume: bgVideo.volume,
+    videoMuted: bgVideo.muted,
+  });
+}
+
+btnMuteToggle.addEventListener("click", () => {
+  bgVideo.muted = !bgVideo.muted;
+  persistAudioSettings();
+});
+
+rngVolume.addEventListener("input", () => {
+  const v = Math.min(100, Math.max(0, Number(rngVolume.value))) / 100;
+  bgVideo.volume = v;
+  if (v > 0 && bgVideo.muted) bgVideo.muted = false;
+  persistAudioSettings();
+});

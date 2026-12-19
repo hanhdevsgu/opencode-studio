@@ -1,6 +1,10 @@
 const { app, BrowserWindow, dialog, ipcMain, shell } = require("electron");
 const fs = require("node:fs");
+const os = require("node:os");
 const path = require("node:path");
+const { pathToFileURL } = require("node:url");
+
+app.commandLine.appendSwitch("autoplay-policy", "no-user-gesture-required");
 const {
   AutoRotateGuard,
   ProxyRotator,
@@ -163,6 +167,18 @@ function createWindow() {
   mainWindow.loadFile(path.join(__dirname, "..", "renderer", "index.html"));
 }
 
+function resolveBgVideoUrl() {
+  const custom = settings.videoPathOverride;
+  if (custom && fs.existsSync(custom)) {
+    return pathToFileURL(custom).toString();
+  }
+  const defaultPath = path.join(PROFILE_ROOT, "media", "bg-video.mp4");
+  if (fs.existsSync(defaultPath)) {
+    return pathToFileURL(defaultPath).toString();
+  }
+  return "";
+}
+
 ipcMain.handle("studio:getBootstrap", async () => ({
   settings,
   proxyState: rotator.getState(),
@@ -178,6 +194,7 @@ ipcMain.handle("studio:getBootstrap", async () => ({
   },
   profileRoot: PROFILE_ROOT,
   configDir: OPENCODE_CONFIG_DIR,
+  bgVideoUrl: resolveBgVideoUrl(),
   opencodeConfigText: readOpenCodeConfigText(),
   agentsMdText: readAgentsMdText(),
   logs: [...logBuffer],
