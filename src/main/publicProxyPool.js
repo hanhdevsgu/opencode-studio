@@ -12,6 +12,10 @@ const PROXY_FEEDS = [
   "https://raw.githubusercontent.com/zloi-user/hideip.me/main/http.txt",
   "https://raw.githubusercontent.com/roosterkid/openproxylist/main/HTTPS_RAW.txt",
   "https://raw.githubusercontent.com/ErcinDedeoglu/proxies/main/proxies/http.txt",
+  "https://www.proxy-list.download/api/v1/get?type=http",
+  "https://www.proxy-list.download/api/v1/get?type=https",
+  "https://spys.me/proxy.txt",
+  "https://api.openproxylist.xyz/http.txt",
 ];
 
 const SOCKS5_FEEDS = [
@@ -23,6 +27,8 @@ const SOCKS5_FEEDS = [
   "https://raw.githubusercontent.com/zloi-user/hideip.me/main/socks5.txt",
   "https://raw.githubusercontent.com/roosterkid/openproxylist/main/SOCKS5_RAW.txt",
   "https://raw.githubusercontent.com/ErcinDedeoglu/proxies/main/proxies/socks5.txt",
+  "https://spys.me/socks.txt",
+  "https://api.openproxylist.xyz/socks5.txt",
 ];
 
 const SOCKS4_FEEDS = [
@@ -33,10 +39,13 @@ const SOCKS4_FEEDS = [
   "https://raw.githubusercontent.com/zloi-user/hideip.me/main/socks4.txt",
   "https://raw.githubusercontent.com/roosterkid/openproxylist/main/SOCKS4_RAW.txt",
   "https://raw.githubusercontent.com/ErcinDedeoglu/proxies/main/proxies/socks4.txt",
+  "https://www.proxy-list.download/api/v1/get?type=socks4",
+  "https://api.openproxylist.xyz/socks4.txt",
 ];
 
-const GEONODE_URL =
-  "https://proxylist.geonode.com/api/proxy-list?limit=150&page=1&sort_by=lastChecked&sort_type=desc&protocols=http";
+const GEONODE_PAGES = [1, 2, 3].map(
+  (p) => `https://proxylist.geonode.com/api/proxy-list?limit=300&page=${p}&sort_by=lastChecked&sort_type=desc`
+);
 
 function probeTlsOpenCodeOnSocket(sock, timeoutMs, finish) {
   const tlsSock = tls.connect(
@@ -308,9 +317,9 @@ class PublicProxyPool {
       const limit = Math.min(lines.length, 15000);
       const step = lines.length > limit ? Math.floor(lines.length / limit) : 1;
       for (let i = 0; i < lines.length; i += step) {
-        const line = lines[i].trim().replace(/^(?:https?|socks5?):\/\//i, "");
-        if (/^\d{1,3}(?:\.\d{1,3}){3}:\d{2,5}$/.test(line)) {
-          found.add(`${protocol}://${line}`);
+        const m = lines[i].match(/\b(\d{1,3}(?:\.\d{1,3}){3}:\d{2,5})\b/);
+        if (m) {
+          found.add(`${protocol}://${m[1]}`);
         }
       }
     };
@@ -319,16 +328,17 @@ class PublicProxyPool {
       ...PROXY_FEEDS.map((url) => collectFeedLines(url, "http")),
       ...SOCKS5_FEEDS.map((url) => collectFeedLines(url, "socks5")),
       ...SOCKS4_FEEDS.map((url) => collectFeedLines(url, "socks4")),
-      (async () => {
-        const res = await fetch(GEONODE_URL, { signal: AbortSignal.timeout(6000) });
+      ...GEONODE_PAGES.map(async (url) => {
+        const res = await fetch(url, { signal: AbortSignal.timeout(7000) });
         if (!res.ok) return;
         const json = await res.json();
         for (const row of json?.data || []) {
-          if (row?.ip && row?.port) {
-            found.add(`http://${row.ip}:${row.port}`);
+          const proto = String(row?.protocols?.[0] || "http").toLowerCase();
+          if (row?.ip && row?.port && ["http", "socks4", "socks5"].includes(proto)) {
+            found.add(`${proto}://${row.ip}:${row.port}`);
           }
         }
-      })(),
+      }),
     ]);
 
     const arr = [...found].filter((u) => !this.isBurned(u));
