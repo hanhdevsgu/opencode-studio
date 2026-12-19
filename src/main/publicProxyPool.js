@@ -16,6 +16,10 @@ const PROXY_FEEDS = [
   "https://www.proxy-list.download/api/v1/get?type=https",
   "https://spys.me/proxy.txt",
   "https://api.openproxylist.xyz/http.txt",
+  "https://raw.githubusercontent.com/iplocate/free-proxy-list/main/protocols/http.txt",
+  "https://raw.githubusercontent.com/iplocate/free-proxy-list/main/protocols/https.txt",
+  "https://cdn.jsdelivr.net/gh/proxifly/free-proxy-list@main/proxies/protocols/http/data.txt",
+  "https://proxmint.com/free-proxies",
 ];
 
 const SOCKS5_FEEDS = [
@@ -29,6 +33,7 @@ const SOCKS5_FEEDS = [
   "https://raw.githubusercontent.com/ErcinDedeoglu/proxies/main/proxies/socks5.txt",
   "https://spys.me/socks.txt",
   "https://api.openproxylist.xyz/socks5.txt",
+  "https://raw.githubusercontent.com/iplocate/free-proxy-list/main/protocols/socks5.txt",
 ];
 
 const SOCKS4_FEEDS = [
@@ -41,6 +46,7 @@ const SOCKS4_FEEDS = [
   "https://raw.githubusercontent.com/ErcinDedeoglu/proxies/main/proxies/socks4.txt",
   "https://www.proxy-list.download/api/v1/get?type=socks4",
   "https://api.openproxylist.xyz/socks4.txt",
+  "https://raw.githubusercontent.com/iplocate/free-proxy-list/main/protocols/socks4.txt",
 ];
 
 const GEONODE_PAGES = [1, 2, 3].map(
