@@ -172,7 +172,7 @@ class TorManager {
     this.burnedIps.add(ip);
   }
 
-  async ensureStarted(timeoutMs = 25000) {
+  async ensureStarted(timeoutMs = 45000) {
     if (this.proc && !this.proc.killed && this.bootstrapped) {
       return { ok: true };
     }
@@ -192,6 +192,7 @@ class TorManager {
     fs.writeFileSync(torrcPath, torrc, "utf8");
 
     await this.stop();
+    await new Promise((r) => setTimeout(r, 300));
 
     return new Promise((resolve) => {
       let settled = false;
@@ -240,7 +241,7 @@ class TorManager {
     for (let i = 0; i < maxAttempts; i++) {
       if (i > 0 || this.currentIp) {
         await sendControlCommand(this.controlPort, "SIGNAL NEWNYM");
-        await new Promise((r) => setTimeout(r, 2500));
+        await new Promise((r) => setTimeout(r, 4000));
       }
       const exitIp = await fetchExitIpOverSocks5(this.socksPort, 8000);
       if (!exitIp) {
