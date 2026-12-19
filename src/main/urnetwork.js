@@ -531,8 +531,170 @@ class UrnetworkManager {
   }
 }
 
+class LocalProxyRelay {
+  constructor(onLog = () => {}) {
+    this.onLog = typeof onLog === "function" ? onLog : () => {};
+    this.server = null;
+    this.port = 0;
+    this.upstream = null;
+  }
+
+  setUpstream(proxyUrl) {
+    if (!proxyUrl) {
+      this.upstream = null;
+      return;
+    }
+    try {
+      const u = new URL(proxyUrl);
+      const auth =
+        u.username || u.password
+          ? `Basic ${Buffer.from(`${decodeURIComponent(u.username)}:${decodeURIComponent(u.password)}`).toString("base64")}`
+          : "";
+      this.upstream = {
+        host: u.hostname,
+        port: Number(u.port || 80),
+        auth,
+      };
+    } catch {
+      this.upstream = null;
+    }
+  }
+
+  async start(preferredPort = 0) {
+    if (this.server && this.port > 0) {
+      return `http://127.0.0.1:${this.port}`;
+    }
+
+    const net = require("net");
+    this.server = http.createServer((req, res) => {
+      if (this.upstream) {
+        const headers = { ...req.headers };
+        if (this.upstream.auth) headers["Proxy-Authorization"] = this.upstream.auth;
+        const upReq = http.request(
+          {
+            host: this.upstream.host,
+            port: this.upstream.port,
+            method: req.method,
+            path: req.url,
+            headers,
+          },
+          (upRes) => {
+            res.writeHead(upRes.statusCode || 502, upRes.headers);
+            upRes.pipe(res);
+          }
+        );
+        upReq.on("error", (err) => {
+          if (!res.headersSent) res.writeHead(502);
+          res.end(err.message);
+        });
+        req.pipe(upReq);
+        return;
+      }
+
+      let target;
+      try {
+        target = new URL(req.url);
+      } catch {
+        res.writeHead(400);
+        res.end("Bad URL");
+        return;
+      }
+      const headers = { ...req.headers };
+      delete headers["proxy-connection"];
+      const upReq = http.request(
+        {
+          host: target.hostname,
+          port: Number(target.port || 80),
+          method: req.method,
+          path: `${target.pathname}${target.search}`,
+          headers,
+        },
+        (upRes) => {
+          res.writeHead(upRes.statusCode || 502, upRes.headers);
+          upRes.pipe(res);
+        }
+      );
+      upReq.on("error", (err) => {
+        if (!res.headersSent) res.writeHead(502);
+        res.end(err.message);
+      });
+      req.pipe(upReq);
+    });
+
+    this.server.on("connect", (req, clientSocket, head) => {
+      const target = String(req.url || "");
+      if (this.upstream) {
+        const headers = { Host: target };
+        if (this.upstream.auth) headers["Proxy-Authorization"] = this.upstream.auth;
+        const upReq = http.request({
+          host: this.upstream.host,
+          port: this.upstream.port,
+          method: "CONNECT",
+          path: target,
+          headers,
+        });
+        upReq.on("connect", (upRes, upSocket, upHead) => {
+          if (upRes.statusCode === 200) {
+            clientSocket.write("HTTP/1.1 200 Connection Established\r\n\r\n");
+            if (head && head.length) upSocket.write(head);
+            if (upHead && upHead.length) clientSocket.write(upHead);
+            upSocket.pipe(clientSocket);
+            clientSocket.pipe(upSocket);
+          } else {
+            clientSocket.write(`HTTP/1.1 ${upRes.statusCode} Upstream Error\r\n\r\n`);
+            clientSocket.destroy();
+            upSocket.destroy();
+          }
+        });
+        upReq.on("response", (upRes) => {
+          clientSocket.write(`HTTP/1.1 ${upRes.statusCode || 502} Upstream Error\r\n\r\n`);
+          clientSocket.destroy();
+        });
+        upReq.on("error", () => clientSocket.destroy());
+        upReq.end();
+        return;
+      }
+
+      const [host, portStr] = target.split(":");
+      const port = Number(portStr || 443);
+      const directSocket = net.connect(port, host, () => {
+        clientSocket.write("HTTP/1.1 200 Connection Established\r\n\r\n");
+        if (head && head.length) directSocket.write(head);
+        directSocket.pipe(clientSocket);
+        clientSocket.pipe(directSocket);
+      });
+      directSocket.on("error", () => clientSocket.destroy());
+      clientSocket.on("error", () => directSocket.destroy());
+    });
+
+    await new Promise((resolve, reject) => {
+      this.server.once("error", reject);
+      this.server.listen(preferredPort, "127.0.0.1", () => {
+        this.port = this.server.address().port;
+        resolve();
+      });
+    });
+
+    this.onLog(`[relay] listening on http://127.0.0.1:${this.port}`);
+    return `http://127.0.0.1:${this.port}`;
+  }
+
+  stop() {
+    if (this.server) {
+      try {
+        this.server.close();
+      } catch {
+        // Ignore close errors
+      }
+      this.server = null;
+      this.port = 0;
+    }
+  }
+}
+
 module.exports = {
   UrnetworkManager,
+  LocalProxyRelay,
   buildUrnetworkProxyUrl,
   selectUrnetworkLocations,
   probeHttpConnect,

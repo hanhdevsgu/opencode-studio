@@ -39,7 +39,7 @@ const {
   writeStudioSettings,
 } = require("./profileManager");
 const { WarpTunnelManager } = require("./warpTunnel");
-const { UrnetworkManager, probeHttpConnect } = require("./urnetwork");
+const { UrnetworkManager, LocalProxyRelay, probeHttpConnect } = require("./urnetwork");
 
 let mainWindow = null;
 let autoRotateTimer = null;
@@ -71,8 +71,10 @@ const urnetwork = new UrnetworkManager({
   profileRoot: PROFILE_ROOT,
   onLog: (line) => pushLog(line),
 });
+const localRelay = new LocalProxyRelay((line) => pushLog(line));
 
 let activeBuiltInWarpUrl = "";
+let activeRelayUrl = "";
 
 const ROTATE_LOG_PATH = path.join(PROFILE_ROOT, "rotate.log");
 
@@ -105,6 +107,7 @@ async function performRotationByStrategy() {
     const urRes = await urnetwork.rotate({ maxAttempts: 12, cliPath });
     if (urRes.ok) {
       activeBuiltInWarpUrl = urRes.httpUrl;
+      localRelay.setUpstream(activeBuiltInWarpUrl);
       const snap = ipTokenTracker.onIpRotated();
       if (mainWindow && !mainWindow.isDestroyed()) {
         mainWindow.webContents.send("studio:tokenStats", snap);
@@ -115,6 +118,7 @@ async function performRotationByStrategy() {
       let cliRes = await rotateWarp();
       if (cliRes.installed && cliRes.ok && cliRes.proxyUrl && (await probeHttpConnect(cliRes.proxyUrl, "opencode.ai:443", 3000))) {
         activeBuiltInWarpUrl = cliRes.proxyUrl;
+        localRelay.setUpstream(activeBuiltInWarpUrl);
         const snap = ipTokenTracker.onIpRotated();
         if (mainWindow && !mainWindow.isDestroyed()) {
           mainWindow.webContents.send("studio:tokenStats", snap);
@@ -124,6 +128,7 @@ async function performRotationByStrategy() {
         const res = await warpTunnel.rotate();
         if (res.ok && res.httpUrl && (await probeHttpConnect(res.httpUrl, "opencode.ai:443", 3000))) {
           activeBuiltInWarpUrl = res.httpUrl;
+          localRelay.setUpstream(activeBuiltInWarpUrl);
           const snap = ipTokenTracker.onIpRotated();
           if (mainWindow && !mainWindow.isDestroyed()) {
             mainWindow.webContents.send("studio:tokenStats", snap);
@@ -131,10 +136,12 @@ async function performRotationByStrategy() {
           details.push(`warp-1.1.1.1 -> ${res.httpUrl}`);
         } else {
           activeBuiltInWarpUrl = "";
+          localRelay.setUpstream("");
           details.push(`warp-1.1.1.1 unreachable (${res.reason || "probe failed"})`);
         }
       } else {
         activeBuiltInWarpUrl = "";
+        localRelay.setUpstream("");
         details.push(`fallback skipped (no reachable warp proxy)`);
       }
     }
@@ -147,15 +154,16 @@ function getEffectiveProxyRotator() {
   if (settings.proxyEnabled && rotator.proxies.length > 0) {
     return rotator;
   }
-  if (activeBuiltInWarpUrl) {
+  const effectiveUrl = activeRelayUrl || activeBuiltInWarpUrl;
+  if (effectiveUrl) {
     return {
       buildEnv(baseEnv = process.env) {
         return {
           ...baseEnv,
-          HTTP_PROXY: activeBuiltInWarpUrl,
-          HTTPS_PROXY: activeBuiltInWarpUrl,
-          http_proxy: activeBuiltInWarpUrl,
-          https_proxy: activeBuiltInWarpUrl,
+          HTTP_PROXY: effectiveUrl,
+          HTTPS_PROXY: effectiveUrl,
+          http_proxy: effectiveUrl,
+          https_proxy: effectiveUrl,
           NO_PROXY: "127.0.0.1,localhost",
         };
       },
@@ -238,13 +246,18 @@ async function handleAutoRotateOnLimit(triggerLine) {
       pushLog(`[auto-rotate] rotation did not find a clean route (${summary}); skipping auto-continue.`);
       return;
     }
-    pushLog(`[auto-rotate] rotated (${summary}), restarting server...`);
-    await serverManager.start({
-      port: settings.port,
-      cliPathOverride: settings.cliPathOverride,
-      proxyRotator: getEffectiveProxyRotator(),
-      forceRestart: true,
-    });
+    const usingRelay = Boolean(activeRelayUrl) && !(settings.proxyEnabled && rotator.proxies.length > 0);
+    if (usingRelay) {
+      pushLog(`[auto-rotate] hot-switched relay (${summary}), no server restart needed.`);
+    } else {
+      pushLog(`[auto-rotate] rotated (${summary}), restarting server...`);
+      await serverManager.start({
+        port: settings.port,
+        cliPathOverride: settings.cliPathOverride,
+        proxyRotator: getEffectiveProxyRotator(),
+        forceRestart: true,
+      });
+    }
     const ipRes = await refreshAndBroadcastIp();
     if (ipRes.ok) pushLog(`[auto-rotate] current IP: ${ipRes.ip}`);
     if (mainWindow && !mainWindow.isDestroyed()) {
@@ -254,7 +267,9 @@ async function handleAutoRotateOnLimit(triggerLine) {
         at: new Date().toISOString(),
       });
     }
-    await new Promise((r) => setTimeout(r, 400));
+    if (!usingRelay) {
+      await new Promise((r) => setTimeout(r, 400));
+    }
     await continueSessionAfterRotate(triggerLine);
   } finally {
     rateLimitGuard.markEnd();
@@ -736,6 +751,8 @@ app.whenReady().then(async () => {
   const serverBootPromise = (async () => {
     await warpTunnel.stop();
     activeBuiltInWarpUrl = "";
+    activeRelayUrl = await localRelay.start(41898).catch(() => localRelay.start(0));
+    localRelay.setUpstream("");
     return serverManager.start({
       port: settings.port,
       cliPathOverride: settings.cliPathOverride,
@@ -764,6 +781,7 @@ app.on("before-quit", () => {
     clearInterval(tokenStatsTimer);
     tokenStatsTimer = null;
   }
+  localRelay.stop();
   void urnetwork.stop();
   warpTunnel.detachForQuit();
   serverManager.detachForQuit();
