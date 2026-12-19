@@ -357,20 +357,27 @@ class PublicProxyPool {
     return arr;
   }
 
-  async refill(batchSize = 150, targetClean = 4) {
+  async refill(batchSize = 60, targetClean = 4) {
     if (this._refillPromise) return this._refillPromise;
     this._refillPromise = (async () => {
       try {
         const candidates = await this.fetchFeeds();
         if (candidates.length === 0) return [];
         const batch = candidates.splice(0, batchSize);
-        const results = await Promise.all(
-          batch.map(async (url) => {
-            if (this.isBurned(url)) return null;
-            const res = await verifyProxyForOpenCode(url, 4000);
-            return res.ok ? url : null;
-          })
-        );
+        const results = [];
+        const concurrency = 20;
+        for (let i = 0; i < batch.length; i += concurrency) {
+          const chunk = batch.slice(i, i + concurrency);
+          const part = await Promise.all(
+            chunk.map(async (url) => {
+              if (this.isBurned(url)) return null;
+              const res = await verifyProxyForOpenCode(url, 3500);
+              return res.ok ? url : null;
+            })
+          );
+          results.push(...part);
+          if (this.cleanPool.length + results.filter(Boolean).length >= targetClean) break;
+        }
         for (const url of results) {
           if (url && !this.cleanPool.includes(url)) {
             this.cleanPool.push(url);
@@ -387,19 +394,20 @@ class PublicProxyPool {
     return this._refillPromise;
   }
 
-  startBackgroundHarvester(targetPool = 6) {
+  startBackgroundHarvester(targetPool = 4) {
     if (this._harvestRunning) return;
     this._harvestRunning = true;
     const loop = async () => {
+      await new Promise((r) => setTimeout(r, 6000));
       while (this._harvestRunning) {
         try {
           if (this.cleanPool.length < targetPool) {
-            await this.refill(150, targetPool);
+            await this.refill(60, targetPool);
           }
         } catch {
           // keep harvester alive
         }
-        const waitMs = this.cleanPool.length >= targetPool ? 15000 : 1200;
+        const waitMs = this.cleanPool.length >= targetPool ? 30000 : 12000;
         await new Promise((r) => setTimeout(r, waitMs));
       }
     };
