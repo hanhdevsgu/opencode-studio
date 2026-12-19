@@ -26,7 +26,9 @@ const SOCKS4_FEEDS = [
   "https://raw.githubusercontent.com/monosans/proxy-list/main/proxies/socks4.txt",
 ];
 
-const GEONODE_PAGES = [];
+const GEONODE_PAGES = [
+  "https://proxylist.geonode.com/api/proxy-list?limit=150&page=1&sort_by=lastChecked&sort_type=desc&protocols=http%2Csocks5",
+];
 
 function probeTlsOpenCodeOnSocket(sock, timeoutMs, finish) {
   const tlsSock = tls.connect(
