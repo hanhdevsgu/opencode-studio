@@ -9,6 +9,7 @@ const {
 } = require("../src/main/ipRotator");
 const { buildWireproxyConfig } = require("../src/main/warpTunnel");
 const { extractYouTubeVideoId } = require("../src/main/youtubeHelper");
+const { sumStatsTokens, formatTokenCount } = require("../src/main/tokenStats");
 
 test("parseProxyList validates, normalizes, deduplicates, and separates invalid entries", () => {
   const input = [
@@ -106,4 +107,17 @@ test("extractYouTubeVideoId parses watch, youtu.be, shorts, and rejects invalid 
   assert.equal(extractYouTubeVideoId("https://youtu.be/Eta3THJfNgE"), "Eta3THJfNgE");
   assert.equal(extractYouTubeVideoId("https://youtube.com/shorts/abcDEF12345"), "abcDEF12345");
   assert.equal(extractYouTubeVideoId("https://example.com/watch?v=123"), null);
+});
+
+test("sumStatsTokens and formatTokenCount compute total tokens cleanly", () => {
+  const total = sumStatsTokens({
+    input: 24570,
+    output: 111,
+    reasoning: 86,
+    cache: { read: 7936, write: 0 },
+  });
+  assert.equal(total, 32703);
+  assert.equal(formatTokenCount(total), "32.7K");
+  assert.equal(formatTokenCount(850), "850");
+  assert.equal(formatTokenCount(1250000), "1.25M");
 });

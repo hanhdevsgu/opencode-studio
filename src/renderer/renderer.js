@@ -1,4 +1,6 @@
 const webview = document.getElementById("opencodeWebview");
+const lblTokenStats = document.getElementById("lblTokenStats");
+const btnTokenStats = document.getElementById("btnTokenStats");
 const ytPlayerHost = document.getElementById("ytPlayerHost");
 const bgVideo = document.getElementById("bgVideo");
 const bgAudio = document.getElementById("bgAudio");
@@ -441,7 +443,18 @@ document.getElementById("btnSaveAgentsAll").addEventListener("click", async () =
   closeModal("modalAgents");
 });
 
+function renderTokenStats(stats) {
+  if (!stats) return;
+  lblTokenStats.textContent = `${stats.formatted} tok`;
+  btnTokenStats.title = `Total: ${stats.total.toLocaleString()} tokens\nInput: ${stats.input.toLocaleString()} | Output: ${stats.output.toLocaleString()} | Reasoning: ${stats.reasoning.toLocaleString()} | Cache: ${stats.cacheRead.toLocaleString()}`;
+}
+
+btnTokenStats.addEventListener("click", () => {
+  void window.studioApi.getTokenStats().then(renderTokenStats);
+});
+
 window.studioApi.onServerStatus(renderServerStatus);
+window.studioApi.onTokenStats(renderTokenStats);
 window.studioApi.onAutoRotated(() => {
   loadedWebviewUrl = "";
 });
@@ -593,4 +606,5 @@ rngVolume.addEventListener("input", () => {
   applyAudioToActivePlayer();
   applyVideoEnabledState(videoEnabledState && activeMediaMode !== "none", false);
   renderServerStatus(boot.serverStatus);
+  void window.studioApi.getTokenStats().then(renderTokenStats);
 })();

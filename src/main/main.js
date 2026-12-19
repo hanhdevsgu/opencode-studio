@@ -4,6 +4,7 @@ const os = require("node:os");
 const path = require("node:path");
 const { pathToFileURL } = require("node:url");
 const { extractYouTubeVideoId, resolveYouTubeStreamUrls } = require("./youtubeHelper");
+const { fetchTokenStats } = require("./tokenStats");
 
 app.commandLine.appendSwitch("autoplay-policy", "no-user-gesture-required");
 app.commandLine.appendSwitch("enable-gpu-rasterization");
@@ -23,7 +24,7 @@ const {
   probeProxyTcp,
   rotateWarp,
 } = require("./ipRotator");
-const { OpenCodeServerManager } = require("./opencodeManager");
+const { OpenCodeServerManager, resolveOpenCodeCliPath } = require("./opencodeManager");
 const {
   OPENCODE_CONFIG_DIR,
   PROFILE_ROOT,
@@ -38,6 +39,7 @@ const { WarpTunnelManager } = require("./warpTunnel");
 
 let mainWindow = null;
 let autoRotateTimer = null;
+let tokenStatsTimer = null;
 const logBuffer = [];
 const MAX_LOGS = 400;
 
@@ -410,6 +412,17 @@ ipcMain.handle("studio:setYoutubeVideo", async (_ev, rawUrl) => {
   };
 });
 
+async function refreshAndBroadcastTokenStats() {
+  const cliPath = serverManager.cliPath || resolveOpenCodeCliPath(settings.cliPathOverride);
+  const stats = await fetchTokenStats(cliPath);
+  if (stats && mainWindow && !mainWindow.isDestroyed()) {
+    mainWindow.webContents.send("studio:tokenStats", stats);
+  }
+  return stats;
+}
+
+ipcMain.handle("studio:getTokenStats", async () => refreshAndBroadcastTokenStats());
+
 app.whenReady().then(async () => {
   session.defaultSession.webRequest.onBeforeSendHeaders(
     { urls: ["https://www.youtube.com/*", "https://www.youtube-nocookie.com/*"] },
@@ -427,12 +440,20 @@ app.whenReady().then(async () => {
     proxyRotator: getEffectiveProxyRotator(),
   });
   void refreshAndBroadcastIp();
+  void refreshAndBroadcastTokenStats();
+  tokenStatsTimer = setInterval(() => {
+    void refreshAndBroadcastTokenStats();
+  }, 10000);
 });
 
 app.on("before-quit", async (ev) => {
   if (autoRotateTimer) {
     clearInterval(autoRotateTimer);
     autoRotateTimer = null;
+  }
+  if (tokenStatsTimer) {
+    clearInterval(tokenStatsTimer);
+    tokenStatsTimer = null;
   }
   if (serverManager.child || warpTunnel.child) {
     ev.preventDefault();
