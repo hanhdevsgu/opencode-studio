@@ -1,4 +1,5 @@
 const fs = require("fs");
+const os = require("os");
 const path = require("path");
 const http = require("http");
 const crypto = require("crypto");
@@ -103,19 +104,28 @@ function probeHttpConnect(proxyUrl, targetHost = "opencode.ai:443", timeoutMs = 
 /**
  * Probe whether a proxy has unexhausted free-tier quota using opencode-cli --standalone.
  */
-function probeOpencodeCliQuota(proxyUrl, cliPath, timeoutMs = 15000) {
+function probeOpencodeCliQuota(proxyUrl, cliPath, timeoutMs = 9000) {
   if (!cliPath || !fs.existsSync(cliPath)) {
     return Promise.resolve({ ok: true, reason: "cli-probe-skipped" });
   }
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "oc-probe-"));
   return new Promise((resolve) => {
     execFile(
       cliPath,
       ["run", "--standalone", "OK", "-m", "opencode/deepseek-v4.1-flash-free"],
       {
+        cwd: tmpDir,
         timeout: timeoutMs,
         windowsHide: true,
         env: {
           ...process.env,
+          XDG_DATA_HOME: tmpDir,
+          XDG_CONFIG_HOME: tmpDir,
+          XDG_STATE_HOME: tmpDir,
+          XDG_CACHE_HOME: tmpDir,
+          OPENCODE_DISABLE_PROJECT_CONFIG: "1",
+          OPENCODE_DISABLE_AUTOUPDATE: "1",
+          OPENCODE_DISABLE_CLAUDE_CODE: "1",
           HTTP_PROXY: proxyUrl,
           HTTPS_PROXY: proxyUrl,
           http_proxy: proxyUrl,
@@ -124,6 +134,11 @@ function probeOpencodeCliQuota(proxyUrl, cliPath, timeoutMs = 15000) {
         },
       },
       (err, stdout, stderr) => {
+        try {
+          fs.rmSync(tmpDir, { recursive: true, force: true });
+        } catch {
+          // Ignore temp cleanup failure
+        }
         const combined = `${stdout || ""}\n${stderr || ""}`;
         if (/Free usage limit reached|FreeUsageLimitError|ECONNREFUSED|connection was refused/i.test(combined)) {
           resolve({ ok: false, reason: "free-limit-or-refused" });
