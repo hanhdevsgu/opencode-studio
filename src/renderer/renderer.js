@@ -500,12 +500,27 @@ chkAgentsEnabled.addEventListener("change", () => {
   void applyAgentsToggle(chkAgentsEnabled.checked, false);
 });
 
+let agentsAutoSaveTimer = null;
+
+txtAgentsMd.addEventListener("input", () => {
+  if (agentsAutoSaveTimer) clearTimeout(agentsAutoSaveTimer);
+  agentsAutoSaveTimer = setTimeout(() => {
+    void window.studioApi.saveAgentsMd({
+      text: txtAgentsMd.value,
+      enabled: chkAgentsEnabled.checked,
+    });
+    agentsSaveMsg.textContent = chkAgentsEnabled.checked
+      ? "Đã tự động lưu Auto JB (AGENTS.md)"
+      : "Đã tự động lưu nháp Auto JB";
+  }, 250);
+});
+
 document.getElementById("btnLoadAgentsFile").addEventListener("click", async () => {
   const picked = await window.studioApi.pickAgentsFile();
   if (picked) {
     txtAgentsMd.value = picked.content;
-    syncAgentsToggleUi(true);
-    agentsSaveMsg.textContent = `Đã nạp vào AGENTS.md: ${picked.filePath}`;
+    await applyAgentsToggle(true, true);
+    agentsSaveMsg.textContent = `Đã nạp & lưu vào AGENTS.md: ${picked.filePath}`;
   }
 });
 
