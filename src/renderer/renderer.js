@@ -348,8 +348,7 @@ webview.addEventListener("dom-ready", () => {
     .executeJavaScript(`
       if (!window.__studioClickBound) {
         window.__studioClickBound = true;
-        document.addEventListener("click", (ev) => {
-          if (ev.button !== 0) return;
+        document.addEventListener("dblclick", (ev) => {
           if (ev.target && ev.target.closest && ev.target.closest("button, a, input, textarea, select, [role='button'], [contenteditable]")) return;
           console.debug("__STUDIO_TOGGLE_MEDIA__");
         }, true);
@@ -635,6 +634,8 @@ rngVolume.addEventListener("input", () => {
     hasSeparateAudio = false;
     pendingResumeTime = resumeSec;
     bgVideo.src = boot.bgVideoUrl;
+  } else if (boot.streamUrls && boot.streamUrls.videoUrl) {
+    playDirectStreams(boot.streamUrls, resumeSec);
   } else if (boot.youtubeVideoId) {
     activeMediaMode = "youtube";
     videoProgressText.textContent = `Đang kết nối luồng YouTube (${boot.youtubeVideoId})...`;

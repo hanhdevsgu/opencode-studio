@@ -41,6 +41,7 @@ const { WarpTunnelManager } = require("./warpTunnel");
 let mainWindow = null;
 let autoRotateTimer = null;
 let tokenStatsTimer = null;
+let cachedStartupStream = null;
 const logBuffer = [];
 const MAX_LOGS = 400;
 
@@ -248,6 +249,7 @@ ipcMain.handle("studio:getBootstrap", async () => {
     configDir: OPENCODE_CONFIG_DIR,
     bgVideoUrl,
     youtubeVideoId,
+    streamUrls: cachedStartupStream,
     opencodeConfigText: readOpenCodeConfigText(),
     agentsMdText: readAgentsMdText(),
   };
@@ -259,12 +261,15 @@ async function resolveAndSendStartupStream() {
   }
   const ytUrl = settings.lastYoutubeUrl || `https://www.youtube.com/watch?v=${settings.youtubeVideoId}`;
   const resolved = await resolveYouTubeStreamUrls(ytUrl);
-  if (resolved.ok && mainWindow && !mainWindow.isDestroyed()) {
-    mainWindow.webContents.send("studio:streamReady", {
-      videoId: settings.youtubeVideoId,
-      streamUrls: { videoUrl: resolved.videoUrl, audioUrl: resolved.audioUrl },
-      resumeSec: Math.max(0, Number(settings.videoTime) || 0),
-    });
+  if (resolved.ok) {
+    cachedStartupStream = { videoUrl: resolved.videoUrl, audioUrl: resolved.audioUrl };
+    if (mainWindow && !mainWindow.isDestroyed()) {
+      mainWindow.webContents.send("studio:streamReady", {
+        videoId: settings.youtubeVideoId,
+        streamUrls: cachedStartupStream,
+        resumeSec: Math.max(0, Number(settings.videoTime) || 0),
+      });
+    }
   }
 }
 
@@ -462,6 +467,7 @@ app.whenReady().then(async () => {
 
   createWindow();
   configureAutoRotateTimer();
+  void resolveAndSendStartupStream();
   await serverManager.start({
     port: settings.port,
     cliPathOverride: settings.cliPathOverride,
@@ -469,7 +475,6 @@ app.whenReady().then(async () => {
   });
   void refreshAndBroadcastIp();
   void refreshAndBroadcastTokenStats();
-  void resolveAndSendStartupStream();
   tokenStatsTimer = setInterval(() => {
     void refreshAndBroadcastTokenStats();
   }, 10000);
