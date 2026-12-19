@@ -395,6 +395,85 @@ webview.addEventListener("dom-ready", () => {
           }
         };
 
+        let lastAddTriggerAt = 0;
+        const triggerNativeAdd = (ev) => {
+          if (ev) {
+            ev.preventDefault();
+            ev.stopPropagation();
+            ev.stopImmediatePropagation();
+          }
+          const now = Date.now();
+          if (now - lastAddTriggerAt < 400) return;
+          lastAddTriggerAt = now;
+          console.debug("__STUDIO_OPEN_PROJECT__");
+        };
+
+        const hitAddProjectButton = (ev) => {
+          const ps = document.getElementById("project-switcher");
+          const candidates = ps
+            ? [...ps.querySelectorAll("button, [role='option'], [role='menuitem']")]
+            : [...document.querySelectorAll("button, [role='button'], [role='menuitem']")];
+          for (const btn of candidates) {
+            const txt = (btn.textContent || "").trim();
+            const isAdd = ps
+              ? txt.startsWith("Add project") || txt.startsWith("+ Add project") || txt.startsWith("New project")
+              : txt === "Add project" || txt === "+ Add project" || txt === "Open project" || txt === "Add a project to get started";
+            if (!isAdd) continue;
+            if (ev.target === btn || btn.contains(ev.target)) return true;
+            const r = btn.getBoundingClientRect();
+            if (
+              r.width > 0 &&
+              r.height > 0 &&
+              ev.clientX >= r.left &&
+              ev.clientX <= r.right &&
+              ev.clientY >= r.top &&
+              ev.clientY <= r.bottom
+            ) {
+              return true;
+            }
+          }
+          return false;
+        };
+
+        for (const type of ["pointerdown", "mousedown", "mouseup", "click"]) {
+          window.addEventListener(
+            type,
+            (ev) => {
+              if (hitAddProjectButton(ev)) {
+                if (type === "pointerdown" || type === "click") triggerNativeAdd(ev);
+                else {
+                  ev.preventDefault();
+                  ev.stopPropagation();
+                  ev.stopImmediatePropagation();
+                }
+              }
+            },
+            true
+          );
+        }
+
+        window.addEventListener(
+          "keydown",
+          (ev) => {
+            if ((ev.ctrlKey || ev.metaKey) && !ev.shiftKey && !ev.altKey && (ev.code === "KeyO" || ev.key.toLowerCase() === "o")) {
+              triggerNativeAdd(ev);
+              return;
+            }
+            if (ev.key === "Enter") {
+              const ps = document.getElementById("project-switcher");
+              if (!ps) return;
+              const addBtn = [...ps.querySelectorAll("button, [role='option']")].find((el) => {
+                const t = (el.textContent || "").trim();
+                return t.startsWith("Add project") || t.startsWith("+ Add project");
+              });
+              if (addBtn && (document.activeElement === addBtn || addBtn.getAttribute("aria-selected") === "true")) {
+                triggerNativeAdd(ev);
+              }
+            }
+          },
+          true
+        );
+
         const interceptWebDirPicker = () => {
           checkRateLimitUi();
           const dialogs = document.querySelectorAll("#directory-picker, [role='dialog'], [data-slot='dialog-content']");
@@ -405,7 +484,8 @@ webview.addEventListener("dom-ready", () => {
             const cancelBtn = btns.find((b) => b.textContent && b.textContent.trim() === "Cancel");
             if (selectBtn && cancelBtn) {
               dlg.dataset.studioHandled = "1";
-              console.debug("__STUDIO_OPEN_PROJECT__");
+              cancelBtn.click();
+              triggerNativeAdd(null);
               break;
             }
           }
@@ -413,6 +493,88 @@ webview.addEventListener("dom-ready", () => {
         const obs = new MutationObserver(interceptWebDirPicker);
         obs.observe(document.documentElement, { childList: true, subtree: true });
         interceptWebDirPicker();
+
+        window.__studioSelectRegisteredProject = async (targetDir, baseName) => {
+          const setFilter = (q) => {
+            const ta = document.querySelector("textarea[aria-label*='Search']") || document.querySelector("textarea");
+            if (ta) {
+              ta.focus();
+              ta.value = q;
+              ta.dispatchEvent(new InputEvent("input", { data: q, inputType: "insertText", bubbles: true }));
+            }
+          };
+
+          const tryClickTarget = () => {
+            const ps = document.getElementById("project-switcher");
+            if (!ps) return false;
+            const items = [...ps.querySelectorAll("button")];
+            const matches = items.filter((el) => {
+              const txt = (el.textContent || "").trim();
+              const aria = el.getAttribute("aria-label") || "";
+              if (
+                !txt ||
+                txt.startsWith("Add project") ||
+                txt.startsWith("+ Add project") ||
+                txt.startsWith("Other projects") ||
+                txt === "Back to projects" ||
+                txt === "Worktrees"
+              ) {
+                return false;
+              }
+              return aria.includes(targetDir) || txt === baseName || txt.includes(baseName);
+            });
+            const exact =
+              matches.find((el) => (el.getAttribute("aria-label") || "").includes(targetDir)) ||
+              matches.find((el) => (el.textContent || "").trim() === baseName) ||
+              matches[0];
+            if (!exact) return false;
+            exact.click();
+            return true;
+          };
+
+          if (!document.getElementById("project-switcher")) {
+            let chooseBtn = [...document.querySelectorAll("button")].find((x) => x.textContent && x.textContent.includes("Choose project"));
+            if (!chooseBtn) {
+              const newBtn = [...document.querySelectorAll("button")].find((x) => x.textContent && x.textContent.trim() === "New session");
+              if (newBtn) newBtn.click();
+              const d0 = performance.now() + 400;
+              while (performance.now() < d0) {
+                chooseBtn = [...document.querySelectorAll("button")].find((x) => x.textContent && x.textContent.includes("Choose project"));
+                if (chooseBtn) break;
+                await new Promise((r) => setTimeout(r, 16));
+              }
+            }
+            if (chooseBtn) chooseBtn.click();
+          }
+
+          let drilledOther = false;
+          let filteredMain = false;
+          const t0 = performance.now();
+          const deadline = t0 + 700;
+          while (performance.now() < deadline) {
+            const ps = document.getElementById("project-switcher");
+            if (ps) {
+              if (!filteredMain) {
+                filteredMain = true;
+                if (tryClickTarget()) return true;
+                setFilter(baseName);
+              }
+              if (tryClickTarget()) return true;
+
+              if (!drilledOther && performance.now() - t0 > 45) {
+                const ob = [...ps.querySelectorAll("button")].find((b) => b.textContent && b.textContent.trim().startsWith("Other projects"));
+                if (ob) {
+                  drilledOther = true;
+                  ob.click();
+                  await new Promise((r) => setTimeout(r, 25));
+                  setFilter(baseName);
+                }
+              }
+            }
+            await new Promise((r) => setTimeout(r, 16));
+          }
+          return false;
+        };
       }
     `)
     .catch((err) => console.error("[studio] webview hook error:", err));
@@ -446,24 +608,20 @@ webview.addEventListener("console-message", async (ev) => {
     pickingProjectFolder = true;
     try {
       const picked = await window.studioApi.pickProjectFolder();
-      const folderPath = picked && picked.folderPath ? picked.folderPath : "";
-      const rects = await webview
-        .executeJavaScript(`
-          (() => {
-            const dlg = document.getElementById("directory-picker") || document.querySelector("[role='dialog']");
-            if (!dlg) return { ix: 300, iy: 110 };
-            const r = dlg.getBoundingClientRect();
-            return { ix: Math.round(r.left + 150), iy: Math.round(r.top + 62) };
-          })()
-        `)
-        .catch(() => ({ ix: 300, iy: 110 }));
+      if (!picked || !picked.folderPath) {
+        const hasSwitcher = await webview
+          .executeJavaScript(`Boolean(document.getElementById("project-switcher"))`)
+          .catch(() => false);
+        if (hasSwitcher) {
+          await window.studioApi.dismissWebviewOverlay(webview.getWebContentsId());
+        }
+        return;
+      }
+      await new Promise((r) => setTimeout(r, 35));
+      await webview.executeJavaScript(
+        `window.__studioSelectRegisteredProject(${JSON.stringify(picked.folderPath)}, ${JSON.stringify(picked.baseName)});`
+      );
       webview.focus();
-      await window.studioApi.applyPickedFolderToWebview({
-        webContentsId: webview.getWebContentsId(),
-        folderPath,
-        ix: rects.ix,
-        iy: rects.iy,
-      });
     } finally {
       pickingProjectFolder = false;
     }

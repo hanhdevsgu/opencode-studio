@@ -22,7 +22,7 @@ contextBridge.exposeInMainWorld("studioApi", {
   refreshYoutubeStream: () => ipcRenderer.invoke("studio:refreshYoutubeStream"),
   pickVideoFile: () => ipcRenderer.invoke("studio:pickVideoFile"),
   pickProjectFolder: () => ipcRenderer.invoke("studio:pickProjectFolder"),
-  applyPickedFolderToWebview: (payload) => ipcRenderer.invoke("studio:applyPickedFolderToWebview", payload),
+  dismissWebviewOverlay: (webContentsId) => ipcRenderer.invoke("studio:dismissWebviewOverlay", webContentsId),
   getTokenStats: () => ipcRenderer.invoke("studio:getTokenStats"),
   resetApp: () => ipcRenderer.invoke("studio:resetApp"),
   onServerStatus: (cb) => ipcRenderer.on("studio:serverStatus", (_ev, data) => cb(data)),

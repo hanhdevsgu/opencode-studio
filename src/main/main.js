@@ -477,48 +477,33 @@ ipcMain.handle("studio:pickProjectFolder", async () => {
   });
   if (res.canceled || !res.filePaths.length) return null;
   const folderPath = res.filePaths[0];
-  const encoded = Buffer.from(folderPath, "utf8").toString("base64url");
-  return { folderPath, encoded };
+  const baseName = path.basename(folderPath) || folderPath;
+  let projectId = "";
+  try {
+    const port = serverManager.port || settings.port || 28900;
+    const headers = {};
+    if (serverManager.authToken) {
+      headers.Authorization = "Basic " + Buffer.from(`opencode:${serverManager.authToken}`, "utf8").toString("base64");
+    }
+    const locRes = await fetch(
+      `http://127.0.0.1:${port}/api/location?location%5Bdirectory%5D=${encodeURIComponent(folderPath)}`,
+      { headers }
+    );
+    if (locRes.ok) {
+      const locData = await locRes.json();
+      projectId = (locData && locData.project && locData.project.id) || "";
+    }
+  } catch {
+    // Non-fatal: UI selection still runs if server already knows the project.
+  }
+  return { folderPath, baseName, projectId };
 });
 
-ipcMain.handle("studio:applyPickedFolderToWebview", async (_ev, payload) => {
-  const wc = webContents.fromId(Number(payload && payload.webContentsId));
+ipcMain.handle("studio:dismissWebviewOverlay", async (_ev, webContentsId) => {
+  const wc = webContents.fromId(Number(webContentsId));
   if (!wc || wc.isDestroyed()) return false;
-  const folderPath = String((payload && payload.folderPath) || "").trim();
-  if (!folderPath) {
-    wc.sendInputEvent({ type: "keyDown", keyCode: "Escape" });
-    wc.sendInputEvent({ type: "keyUp", keyCode: "Escape" });
-    return false;
-  }
-  const ix = Number(payload && payload.ix) || 300;
-  const iy = Number(payload && payload.iy) || 110;
-  wc.focus();
-  wc.sendInputEvent({ type: "mouseDown", x: ix, y: iy, button: "left", clickCount: 1 });
-  wc.sendInputEvent({ type: "mouseUp", x: ix, y: iy, button: "left", clickCount: 1 });
-  await new Promise((r) => setTimeout(r, 50));
-  wc.sendInputEvent({ type: "keyDown", keyCode: "a", modifiers: ["control"] });
-  wc.sendInputEvent({ type: "keyUp", keyCode: "a", modifiers: ["control"] });
-  await new Promise((r) => setTimeout(r, 30));
-  await wc.insertText(folderPath);
-  await new Promise((r) => setTimeout(r, 120));
-  wc.sendInputEvent({ type: "keyDown", keyCode: "Return" });
-  wc.sendInputEvent({ type: "keyUp", keyCode: "Return" });
-  await new Promise((r) => setTimeout(r, 250));
-  const selPos = await wc
-    .executeJavaScript(`
-      (() => {
-        const dlg = document.getElementById("directory-picker") || document.querySelector("[role='dialog']");
-        if (!dlg) return null;
-        const sel = [...dlg.querySelectorAll("button")].find((b) => b.textContent && b.textContent.trim() === "Select folder");
-        if (!sel) return null;
-        const s = sel.getBoundingClientRect();
-        return { sx: Math.round(s.left + s.width / 2), sy: Math.round(s.top + s.height / 2) };
-      })()
-    `)
-    .catch(() => null);
-  if (!selPos || !selPos.sx || !selPos.sy) return false;
-  wc.sendInputEvent({ type: "mouseDown", x: selPos.sx, y: selPos.sy, button: "left", clickCount: 1 });
-  wc.sendInputEvent({ type: "mouseUp", x: selPos.sx, y: selPos.sy, button: "left", clickCount: 1 });
+  wc.sendInputEvent({ type: "keyDown", keyCode: "Escape" });
+  wc.sendInputEvent({ type: "keyUp", keyCode: "Escape" });
   return true;
 });
 
