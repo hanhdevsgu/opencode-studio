@@ -378,7 +378,12 @@ class OpenCodeServerManager {
     this.warmPid = null;
 
     await Promise.all([...pidsToKill].map((pid) => killPidTree(pid)));
-    await new Promise((r) => setTimeout(r, 120));
+    const stopDeadline = Date.now() + 2000;
+    while (Date.now() < stopDeadline) {
+      const check = await probeApiInfo(this.port, this.authToken, 250);
+      if (!check.ok) break;
+      await new Promise((r) => setTimeout(r, 80));
+    }
 
     this.status = "stopped";
     this.emitStatus();

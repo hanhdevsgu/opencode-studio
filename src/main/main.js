@@ -154,7 +154,8 @@ function getEffectiveProxyRotator() {
           ...baseEnv,
           HTTP_PROXY: activeBuiltInWarpUrl,
           HTTPS_PROXY: activeBuiltInWarpUrl,
-          ALL_PROXY: activeBuiltInWarpUrl,
+          http_proxy: activeBuiltInWarpUrl,
+          https_proxy: activeBuiltInWarpUrl,
           NO_PROXY: "127.0.0.1,localhost",
         };
       },
