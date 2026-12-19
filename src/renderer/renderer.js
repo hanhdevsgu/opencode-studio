@@ -146,11 +146,11 @@ function renderServerStatus(st) {
 }
 
 function renderIpBadge(res) {
+  const modeLabel = chkProxyEnabled.checked ? "Proxy" : "WARP";
+  pillIpText.textContent = modeLabel;
   if (res && res.ok && res.ip) {
-    pillIpText.textContent = `IP: ${res.ip}`;
     publicIpText.textContent = `Public IP: ${res.ip}`;
   } else if (res && res.error) {
-    pillIpText.textContent = "IP: Offline";
     publicIpText.textContent = `IP check failed: ${res.error}`;
   }
 }
@@ -234,12 +234,13 @@ async function applyAgentsToggle(enabled, restart = true) {
 
 async function triggerManualRotate() {
   hudPill.classList.add("rotating");
-  pillIpText.textContent = "IP: Rotating...";
+  pillIpText.textContent = "...";
   try {
     loadedWebviewUrl = "";
     await window.studioApi.rotateProxy();
   } finally {
     hudPill.classList.remove("rotating");
+    pillIpText.textContent = chkProxyEnabled.checked ? "Proxy" : "WARP";
   }
 }
 
@@ -406,11 +407,11 @@ window.studioApi.onLog(appendLog);
   bgVideo.volume = Math.min(1, Math.max(0, Number(boot.settings.videoVolume ?? 0.25)));
   bgVideo.muted = Boolean(boot.settings.videoMuted);
   rngVolume.value = Math.round(bgVideo.volume * 100);
-  btnMuteToggle.textContent = bgVideo.muted || bgVideo.volume === 0 ? "Muted" : `Vol ${rngVolume.value}%`;
+  btnMuteToggle.textContent = bgVideo.muted || bgVideo.volume === 0 ? "Mute" : `${rngVolume.value}%`;
   applyVideoEnabledState(boot.settings.videoEnabled !== false && Boolean(boot.bgVideoUrl), false);
 
   renderServerStatus(boot.serverStatus);
-  void window.studioApi.checkPublicIp().then(renderIpBadge);
+  renderIpBadge(null);
 })();
 
 function applyVideoEnabledState(enabled, persist = true) {
