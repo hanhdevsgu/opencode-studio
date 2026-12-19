@@ -271,13 +271,22 @@ async function performRotationByStrategy() {
       if (activeBuiltInWarpUrl && activeBuiltInWarpUrl.includes("127.0.0.1:19050") && torTunnel.currentIp) {
         torTunnel.markBurned(torTunnel.currentIp);
       }
-      const torRes = await torTunnel.rotate({ maxAttempts: 5 });
-      if (torRes.ok && (await verifyAndAttachUpstream(torRes.socksUrl, `tor -> ${torRes.exitIp}`))) {
-        await psiphon.stop();
-        details.push(`tor -> ${torRes.exitIp}`);
-        return details.join(" | ");
+      let torAttached = false;
+      for (let torTry = 0; torTry < 5; torTry++) {
+        const torRes = await torTunnel.rotate({ maxAttempts: 2 });
+        if (!torRes.ok) {
+          pushLog(`[tor] fallback (${torRes.reason})`);
+          break;
+        }
+        if (await verifyAndAttachUpstream(torRes.socksUrl, `tor -> ${torRes.exitIp}`)) {
+          await psiphon.stop();
+          details.push(`tor -> ${torRes.exitIp}`);
+          torAttached = true;
+          break;
+        }
+        torTunnel.markBurned(torRes.exitIp);
       }
-      if (!torRes.ok) pushLog(`[tor] fallback (${torRes.reason})`);
+      if (torAttached) return details.join(" | ");
     }
 
     // 4. Scan fresh HTTP/HTTPS/SOCKS5/SOCKS4 proxies in parallel.
