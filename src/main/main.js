@@ -209,6 +209,11 @@ async function continueSessionAfterRotate(triggerLine) {
   if (!sessionId) return;
 
   try {
+    await fetch(`http://127.0.0.1:${port}/api/session/${encodeURIComponent(sessionId)}/interrupt`, {
+      method: "POST",
+      headers: { Authorization: auth },
+      signal: AbortSignal.timeout(3000),
+    }).catch(() => {});
     const pRes = await fetch(`http://127.0.0.1:${port}/api/session/${encodeURIComponent(sessionId)}/prompt`, {
       method: "POST",
       headers,
@@ -727,10 +732,8 @@ app.whenReady().then(async () => {
   );
 
   const serverBootPromise = (async () => {
-    const existingWarp = await warpTunnel.restoreIfRunning();
-    if (existingWarp && existingWarp.ok) {
-      activeBuiltInWarpUrl = existingWarp.httpUrl;
-    }
+    await warpTunnel.stop();
+    activeBuiltInWarpUrl = "";
     return serverManager.start({
       port: settings.port,
       cliPathOverride: settings.cliPathOverride,
