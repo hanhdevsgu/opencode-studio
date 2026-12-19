@@ -537,9 +537,28 @@ class LocalProxyRelay {
     this.server = null;
     this.port = 0;
     this.upstream = null;
+    this.activeSockets = new Set();
+  }
+
+  trackSocket(sock) {
+    if (!sock) return;
+    this.activeSockets.add(sock);
+    sock.once("close", () => this.activeSockets.delete(sock));
+  }
+
+  dropActiveTunnels() {
+    for (const sock of this.activeSockets) {
+      try {
+        sock.destroy();
+      } catch {
+        // Ignore destroy errors
+      }
+    }
+    this.activeSockets.clear();
   }
 
   setUpstream(proxyUrl) {
+    this.dropActiveTunnels();
     if (!proxyUrl) {
       this.upstream = null;
       return;
@@ -623,6 +642,7 @@ class LocalProxyRelay {
 
     this.server.on("connect", (req, clientSocket, head) => {
       const target = String(req.url || "");
+      this.trackSocket(clientSocket);
       if (this.upstream) {
         const headers = { Host: target };
         if (this.upstream.auth) headers["Proxy-Authorization"] = this.upstream.auth;
@@ -634,6 +654,7 @@ class LocalProxyRelay {
           headers,
         });
         upReq.on("connect", (upRes, upSocket, upHead) => {
+          this.trackSocket(upSocket);
           if (upRes.statusCode === 200) {
             clientSocket.write("HTTP/1.1 200 Connection Established\r\n\r\n");
             if (head && head.length) upSocket.write(head);
@@ -658,6 +679,7 @@ class LocalProxyRelay {
       const [host, portStr] = target.split(":");
       const port = Number(portStr || 443);
       const directSocket = net.connect(port, host, () => {
+        this.trackSocket(directSocket);
         clientSocket.write("HTTP/1.1 200 Connection Established\r\n\r\n");
         if (head && head.length) directSocket.write(head);
         directSocket.pipe(clientSocket);
@@ -680,6 +702,7 @@ class LocalProxyRelay {
   }
 
   stop() {
+    this.dropActiveTunnels();
     if (this.server) {
       try {
         this.server.close();
