@@ -86,6 +86,8 @@ const localRelay = new LocalProxyRelay((line) => pushLog(line));
 
 let activeBuiltInWarpUrl = "";
 let activeRelayUrl = "";
+let lastProxyXoayExitIp = "";
+let lastProxyXoayUrl = "";
 
 const ROTATE_LOG_PATH = path.join(PROFILE_ROOT, "rotate.log");
 
@@ -186,20 +188,36 @@ async function performRotationByStrategy() {
       // 0. Priority Vietnamese rotating residential proxy (proxyxoay.shop / bestproxy.vn) if key is configured.
       if (settings.proxyXoayKey) {
         const pxRes = await fetchProxyXoayUpstream(settings.proxyXoayKey);
-        if (pxRes.ok && pxRes.url !== activeBuiltInWarpUrl && (await probeHttpConnect(pxRes.url, "opencode.ai:443", 5000))) {
-          await psiphon.stop();
-          activeBuiltInWarpUrl = pxRes.url;
-          localRelay.setUpstream(activeBuiltInWarpUrl);
-          const snap = ipTokenTracker.onIpRotated();
-          if (mainWindow && !mainWindow.isDestroyed()) {
-            mainWindow.webContents.send("studio:tokenStats", snap);
+        if (pxRes.ok && (await probeHttpConnect(pxRes.url, "opencode.ai:443", 5000))) {
+          lastProxyXoayUrl = pxRes.url;
+          const isNewExit = !pxRes.exitIp || pxRes.exitIp !== lastProxyXoayExitIp || activeBuiltInWarpUrl !== pxRes.url;
+          if (isNewExit) {
+            await psiphon.stop();
+            lastProxyXoayExitIp = pxRes.exitIp || "";
+            activeBuiltInWarpUrl = pxRes.url;
+            localRelay.setUpstream(activeBuiltInWarpUrl);
+            const snap = ipTokenTracker.onIpRotated();
+            if (mainWindow && !mainWindow.isDestroyed()) {
+              mainWindow.webContents.send("studio:tokenStats", snap);
+            }
+            const lbl = `proxyxoay (${pxRes.isp || "vn"} ${pxRes.location || ""}) -> ${pxRes.exitIp || maskProxyUrl(pxRes.url)}`;
+            pushLog(`[auto-rotate] attached ${lbl}`);
+            details.push(lbl);
+            break;
           }
-          const lbl = `proxyxoay (${pxRes.isp || "vn"} ${pxRes.location || ""}) -> ${pxRes.exitIp || maskProxyUrl(pxRes.url)}`;
-          pushLog(`[auto-rotate] attached ${lbl}`);
-          details.push(lbl);
-          break;
         }
-        if (!pxRes.ok) pushLog(`[proxyxoay] round ${round}: ${pxRes.reason}`);
+        if (!pxRes.ok) {
+          pushLog(`[proxyxoay] round ${round}: ${pxRes.reason}`);
+          if (lastProxyXoayUrl && activeBuiltInWarpUrl !== lastProxyXoayUrl && (await probeHttpConnect(lastProxyXoayUrl, "opencode.ai:443", 4000))) {
+            await psiphon.stop();
+            activeBuiltInWarpUrl = lastProxyXoayUrl;
+            localRelay.setUpstream(activeBuiltInWarpUrl);
+            const lbl = `proxyxoay (active) -> ${maskProxyUrl(lastProxyXoayUrl)}`;
+            pushLog(`[auto-rotate] attached ${lbl}`);
+            details.push(lbl);
+            break;
+          }
+        }
       }
 
       // 1. Fast path: pop a pre-verified non-429 public proxy if ready in background pool.
@@ -884,9 +902,13 @@ app.whenReady().then(async () => {
     if (settings.proxyXoayKey) {
       const initPx = await fetchProxyXoayUpstream(settings.proxyXoayKey);
       if (initPx.ok && (await probeHttpConnect(initPx.url, "opencode.ai:443", 5000))) {
+        lastProxyXoayUrl = initPx.url;
+        lastProxyXoayExitIp = initPx.exitIp || "";
         activeBuiltInWarpUrl = initPx.url;
         localRelay.setUpstream(activeBuiltInWarpUrl);
         pushLog(`[proxyxoay] startup attached (${initPx.isp || "vn"} ${initPx.location || ""}) -> ${initPx.exitIp || maskProxyUrl(initPx.url)}`);
+      } else {
+        pushLog(`[proxyxoay] startup skipped (${initPx.reason || "connect-failed"})`);
       }
     }
     return serverManager.start({
