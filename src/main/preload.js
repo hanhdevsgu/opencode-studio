@@ -16,9 +16,12 @@ contextBridge.exposeInMainWorld("studioApi", {
   pickAgentsFile: () => ipcRenderer.invoke("studio:pickAgentsFile"),
   openExternalUrl: (url) => ipcRenderer.invoke("studio:openExternalUrl", url),
   pickCliPath: () => ipcRenderer.invoke("studio:pickCliPath"),
+  downloadYoutubeVideo: (url) => ipcRenderer.invoke("studio:downloadYoutubeVideo", url),
+  pickVideoFile: () => ipcRenderer.invoke("studio:pickVideoFile"),
   onServerStatus: (cb) => ipcRenderer.on("studio:serverStatus", (_ev, data) => cb(data)),
   onProxyState: (cb) => ipcRenderer.on("studio:proxyState", (_ev, data) => cb(data)),
   onIpUpdated: (cb) => ipcRenderer.on("studio:ipUpdated", (_ev, data) => cb(data)),
+  onVideoProgress: (cb) => ipcRenderer.on("studio:videoProgress", (_ev, msg) => cb(msg)),
   onAutoRotated: (cb) => ipcRenderer.on("studio:autoRotated", (_ev, data) => cb(data)),
   onLog: (cb) => ipcRenderer.on("studio:log", (_ev, line) => cb(line)),
 });

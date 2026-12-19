@@ -28,9 +28,12 @@ const DEFAULT_STUDIO_SETTINGS = {
   proxiesRaw: "",
   agentsEnabled: false,
   cliPathOverride: "",
+  videoEnabled: true,
+  videoOpacity: 0.28,
   videoVolume: 0.25,
   videoMuted: false,
   videoPathOverride: "",
+  lastYoutubeUrl: "",
 };
 
 function ensureProfileDirs() {

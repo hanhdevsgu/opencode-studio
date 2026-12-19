@@ -99,8 +99,36 @@ body {
   height: 100vh;
   object-fit: cover;
   pointer-events: none;
-  opacity: 0.24;
-  mix-blend-mode: screen;
+  opacity: var(--video-opacity, 0.28);
+  transform: translateZ(0);
+  will-change: opacity;
+}
+
+.pill-icon-btn {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 2px 4px 2px 2px;
+  border: none;
+  background: transparent;
+  cursor: pointer;
+}
+
+.yt-btn {
+  background: rgba(255, 0, 51, 0.14);
+  border-color: rgba(255, 0, 51, 0.32);
+  color: #fecdd3;
+}
+
+.yt-btn:hover {
+  background: rgba(255, 0, 51, 0.24);
+}
+
+.yt-icon {
+  width: 15px;
+  height: 15px;
+  flex-shrink: 0;
 }
 
 .vol-wrap {

@@ -1,6 +1,5 @@
 const hudPill = document.getElementById("hudPill");
 const serverDot = document.getElementById("serverDot");
-const serverStatusText = document.getElementById("serverStatusText");
 const cliPathLabel = document.getElementById("cliPathLabel");
 const pillIpText = document.getElementById("pillIpText");
 const publicIpText = document.getElementById("publicIpText");
@@ -9,6 +8,13 @@ const webview = document.getElementById("opencodeWebview");
 const bgVideo = document.getElementById("bgVideo");
 const btnMuteToggle = document.getElementById("btnMuteToggle");
 const rngVolume = document.getElementById("rngVolume");
+const chkVideoQuick = document.getElementById("chkVideoQuick");
+const chkVideoEnabled = document.getElementById("chkVideoEnabled");
+const videoToggleLabel = document.getElementById("videoToggleLabel");
+const inpYoutubeUrl = document.getElementById("inpYoutubeUrl");
+const rngVideoOpacity = document.getElementById("rngVideoOpacity");
+const lblVideoOpacity = document.getElementById("lblVideoOpacity");
+const videoProgressText = document.getElementById("videoProgressText");
 const webviewPlaceholder = document.getElementById("webviewPlaceholder");
 const placeholderText = document.getElementById("placeholderText");
 
@@ -93,6 +99,7 @@ function closeModal(id) {
 }
 
 document.getElementById("btnOpenLogs").addEventListener("click", () => openModal("modalLogs"));
+document.getElementById("btnOpenVideoModal").addEventListener("click", () => openModal("modalVideo"));
 document.getElementById("btnOpenIpModal").addEventListener("click", () => openModal("modalIp"));
 document.getElementById("btnOpenAgentsModal").addEventListener("click", () => openModal("modalAgents"));
 
@@ -116,7 +123,6 @@ window.addEventListener("keydown", (ev) => {
 
 function renderServerStatus(st) {
   currentServerUrl = st.authUrl || st.url || currentServerUrl;
-  serverStatusText.textContent = st.status === "running" ? "Logs" : st.status;
   cliPathLabel.textContent = st.cliPath ? `Binary: ${st.cliPath} (${st.url})` : "Resolving opencode-cli...";
 
   serverDot.className = "dot";
@@ -389,18 +395,85 @@ window.studioApi.onLog(appendLog);
     allLogs.push(line);
   }
   if (boot.bgVideoUrl) {
-    hasBgVideo = true;
     bgVideo.src = boot.bgVideoUrl;
-    bgVideo.volume = Math.min(1, Math.max(0, Number(boot.settings.videoVolume ?? 0.25)));
-    bgVideo.muted = Boolean(boot.settings.videoMuted);
-    rngVolume.value = Math.round(bgVideo.volume * 100);
-    btnMuteToggle.textContent = bgVideo.muted || bgVideo.volume === 0 ? "Muted" : `Vol ${rngVolume.value}%`;
-    bgVideo.classList.remove("hidden");
-    bgVideo.play().catch(() => {});
   }
+  const vOpacity = Math.min(0.65, Math.max(0.08, Number(boot.settings.videoOpacity ?? 0.28)));
+  document.documentElement.style.setProperty("--video-opacity", String(vOpacity));
+  rngVideoOpacity.value = Math.round(vOpacity * 100);
+  lblVideoOpacity.textContent = `${rngVideoOpacity.value}%`;
+  inpYoutubeUrl.value = boot.settings.lastYoutubeUrl || "";
+
+  bgVideo.volume = Math.min(1, Math.max(0, Number(boot.settings.videoVolume ?? 0.25)));
+  bgVideo.muted = Boolean(boot.settings.videoMuted);
+  rngVolume.value = Math.round(bgVideo.volume * 100);
+  btnMuteToggle.textContent = bgVideo.muted || bgVideo.volume === 0 ? "Muted" : `Vol ${rngVolume.value}%`;
+  applyVideoEnabledState(boot.settings.videoEnabled !== false && Boolean(boot.bgVideoUrl), false);
+
   renderServerStatus(boot.serverStatus);
   void window.studioApi.checkPublicIp().then(renderIpBadge);
 })();
+
+function applyVideoEnabledState(enabled, persist = true) {
+  const on = Boolean(enabled) && Boolean(bgVideo.src);
+  hasBgVideo = on;
+  chkVideoQuick.checked = on;
+  chkVideoEnabled.checked = on;
+  videoToggleLabel.textContent = on ? "ON" : "OFF";
+  if (on) {
+    bgVideo.classList.remove("hidden");
+    bgVideo.play().catch(() => {});
+  } else {
+    bgVideo.pause();
+    bgVideo.classList.add("hidden");
+  }
+  if (persist) {
+    void window.studioApi.saveSettings({ videoEnabled: Boolean(enabled) });
+  }
+}
+
+chkVideoQuick.addEventListener("change", () => applyVideoEnabledState(chkVideoQuick.checked, true));
+chkVideoEnabled.addEventListener("change", () => applyVideoEnabledState(chkVideoEnabled.checked, true));
+
+rngVideoOpacity.addEventListener("input", () => {
+  const pct = Math.min(65, Math.max(8, Number(rngVideoOpacity.value)));
+  const op = pct / 100;
+  lblVideoOpacity.textContent = `${pct}%`;
+  document.documentElement.style.setProperty("--video-opacity", String(op));
+  void window.studioApi.saveSettings({ videoOpacity: op });
+});
+
+window.studioApi.onVideoProgress((msg) => {
+  videoProgressText.textContent = msg;
+});
+
+document.getElementById("btnDownloadYoutube").addEventListener("click", async () => {
+  const url = inpYoutubeUrl.value.trim();
+  if (!url) {
+    videoProgressText.textContent = "Vui lòng dán link YouTube.";
+    return;
+  }
+  const btn = document.getElementById("btnDownloadYoutube");
+  btn.disabled = true;
+  try {
+    const res = await window.studioApi.downloadYoutubeVideo(url);
+    bgVideo.src = res.bgVideoUrl;
+    applyVideoEnabledState(true, true);
+    videoProgressText.textContent = "Đã đổi sang video mới thành công!";
+  } catch (err) {
+    videoProgressText.textContent = `Lỗi tải video: ${err.message}`;
+  } finally {
+    btn.disabled = false;
+  }
+});
+
+document.getElementById("btnPickVideoFile").addEventListener("click", async () => {
+  const res = await window.studioApi.pickVideoFile();
+  if (res) {
+    bgVideo.src = res.bgVideoUrl;
+    applyVideoEnabledState(true, true);
+    videoProgressText.textContent = `Đã chọn: ${res.filePath}`;
+  }
+});
 
 function persistAudioSettings() {
   btnMuteToggle.textContent = bgVideo.muted || bgVideo.volume === 0 ? "Muted" : `Vol ${Math.round(bgVideo.volume * 100)}%`;

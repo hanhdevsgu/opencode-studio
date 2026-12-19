@@ -26,41 +26,96 @@
       <video id="bgVideo" class="bg-video hidden" autoplay loop playsinline></video>
     </main>
 
-    <!-- Compact Polished HUD Pill (top-right) -->
+    <!-- Compact Polished HUD Pill (top-right, no Logs text) -->
     <div id="hudPill" class="hud-pill glass" role="toolbar" aria-label="OpenCode Controls">
-      <button id="btnOpenLogs" class="pill-btn luffy-btn" title="Server Status & Live Logs">
+      <button id="btnOpenLogs" class="pill-icon-btn" title="Server & Settings">
         <span class="oc-badge"><img src="assets/luffy-logo.png" alt="Luffy" /></span>
         <span id="serverDot" class="dot"></span>
-        <span id="serverStatusText">Logs</span>
       </button>
 
       <div class="pill-sep"></div>
 
-      <div class="vol-wrap" title="Background Video Volume">
+      <button id="btnOpenVideoModal" class="pill-btn yt-btn" title="Đổi Video YouTube / Độ rõ nền">
+        <svg class="yt-icon" viewBox="0 0 24 24" aria-hidden="true">
+          <path fill="#ff0033" d="M23.5 6.2a3 3 0 0 0-2.1-2.1C19.5 3.6 12 3.6 12 3.6s-7.5 0-9.4.5A3 3 0 0 0 .5 6.2C0 8.1 0 12 0 12s0 3.9.5 5.8a3 3 0 0 0 2.1 2.1c1.9.5 9.4.5 9.4.5s7.5 0 9.4-.5a3 3 0 0 0 2.1-2.1c.5-1.9.5-5.8.5-5.8s0-3.9-.5-5.8Z" />
+          <polygon fill="#ffffff" points="9.6,15.6 15.8,12 9.6,8.4" />
+        </svg>
+        <span>YouTube</span>
+      </button>
+      <label class="switch" title="Bật / Tắt Video Nền">
+        <input type="checkbox" id="chkVideoQuick" />
+        <span class="slider"></span>
+      </label>
+
+      <div class="vol-wrap" title="Âm lượng Video Nền">
         <button id="btnMuteToggle" class="pill-btn vol-btn">Vol</button>
         <input id="rngVolume" class="vol-slider" type="range" min="0" max="100" value="25" />
       </div>
 
       <div class="pill-sep"></div>
 
-      <button id="btnOpenIpModal" class="pill-btn ip-pill" title="Current Public IP & WARP / Proxy Settings">
+      <button id="btnOpenIpModal" class="pill-btn ip-pill" title="IP Hiện Tại & Cài Đặt WARP / Proxy">
         <span class="ip-dot"></span>
-        <span id="pillIpText">IP: Checking...</span>
+        <span id="pillIpText">IP: ...</span>
       </button>
 
-      <button id="btnQuickRotate" class="pill-btn accent" title="Rotate IP Now (WARP / Proxy)">
+      <button id="btnQuickRotate" class="pill-btn accent" title="Xoay IP Ngay (WARP / Proxy)">
         Rotate IP
       </button>
 
       <div class="pill-sep"></div>
 
-      <button id="btnOpenAgentsModal" class="pill-btn" title="Paste / Edit AGENTS.md">
+      <button id="btnOpenAgentsModal" class="pill-btn" title="Paste / Sửa AGENTS.md">
         AGENTS.md
       </button>
-      <label class="switch" title="Enable / Disable Global AGENTS.md">
+      <label class="switch" title="Bật / Tắt Global AGENTS.md">
         <input type="checkbox" id="chkAgentsQuick" />
         <span class="slider"></span>
       </label>
+    </div>
+
+    <!-- Modal: YouTube Video Background -->
+    <div id="modalVideo" class="modal-backdrop hidden">
+      <div class="modal glass">
+        <header class="modal-header">
+          <div class="modal-title-wrap">
+            <h2>Video Nền YouTube (60fps / Không Lag)</h2>
+            <p class="muted">Dán link YouTube để tự tải bản nét nhất (1080p/60fps) chạy offline mượt 100%.</p>
+          </div>
+          <div class="header-actions">
+            <label class="switch-row">
+              <span id="videoToggleLabel" class="badge-state">ON</span>
+              <span class="switch">
+                <input type="checkbox" id="chkVideoEnabled" />
+                <span class="slider"></span>
+              </span>
+            </label>
+            <button class="btn btn-ghost modal-close" data-close="modalVideo">Đóng</button>
+          </div>
+        </header>
+
+        <div class="modal-body">
+          <label class="field">
+            <span>Link YouTube (tự tải &amp; đổi sang video mới)</span>
+            <div class="input-with-btn">
+              <input type="text" id="inpYoutubeUrl" placeholder="https://www.youtube.com/watch?v=..." />
+              <button id="btnDownloadYoutube" class="btn btn-primary">Tải &amp; Đổi Video</button>
+            </div>
+          </label>
+
+          <label class="field">
+            <span>Độ rõ Video Nền (<span id="lblVideoOpacity">28%</span>)</span>
+            <input type="range" id="rngVideoOpacity" min="8" max="65" value="28" />
+          </label>
+
+          <div id="videoProgressText" class="muted">Sẵn sàng.</div>
+        </div>
+
+        <footer class="modal-footer">
+          <button id="btnPickVideoFile" class="btn btn-ghost">Chọn Video Local (.mp4)...</button>
+          <button class="btn btn-ghost modal-close" data-close="modalVideo">Xong</button>
+        </footer>
+      </div>
     </div>
 
     <!-- Modal: Simple, Clean AGENTS.md Paste Box -->
