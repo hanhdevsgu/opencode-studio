@@ -3,7 +3,7 @@ const os = require("os");
 const path = require("path");
 const http = require("http");
 const crypto = require("crypto");
-const { execFile } = require("child_process");
+const { execFile, spawn } = require("child_process");
 
 const UR_API_BASE = "https://api.bringyour.com";
 
@@ -104,19 +104,23 @@ function probeHttpConnect(proxyUrl, targetHost = "opencode.ai:443", timeoutMs = 
 /**
  * Probe whether a proxy has unexhausted free-tier quota using opencode-cli --standalone.
  */
-function probeOpencodeCliQuota(proxyUrl, cliPath, timeoutMs = 9000) {
+function probeOpencodeCliQuota(proxyUrl, cliPath, timeoutMs = 8000) {
   if (!cliPath || !fs.existsSync(cliPath)) {
     return Promise.resolve({ ok: true, reason: "cli-probe-skipped" });
   }
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "oc-probe-"));
   return new Promise((resolve) => {
-    execFile(
+    let settled = false;
+    let outBuf = "";
+    let errBuf = "";
+
+    const child = spawn(
       cliPath,
       ["run", "--standalone", "OK", "-m", "opencode/deepseek-v4.1-flash-free"],
       {
         cwd: tmpDir,
-        timeout: timeoutMs,
         windowsHide: true,
+        stdio: ["ignore", "pipe", "pipe"],
         env: {
           ...process.env,
           XDG_DATA_HOME: tmpDir,
@@ -132,25 +136,58 @@ function probeOpencodeCliQuota(proxyUrl, cliPath, timeoutMs = 9000) {
           https_proxy: proxyUrl,
           NO_PROXY: "127.0.0.1,localhost",
         },
-      },
-      (err, stdout, stderr) => {
-        try {
-          fs.rmSync(tmpDir, { recursive: true, force: true });
-        } catch {
-          // Ignore temp cleanup failure
-        }
-        const combined = `${stdout || ""}\n${stderr || ""}`;
-        if (/Free usage limit reached|FreeUsageLimitError|ECONNREFUSED|connection was refused/i.test(combined)) {
-          resolve({ ok: false, reason: "free-limit-or-refused" });
-          return;
-        }
-        if (!err && String(stdout || "").trim().length > 0) {
-          resolve({ ok: true, reason: "verified-ok" });
-          return;
-        }
-        resolve({ ok: false, reason: err?.message || "probe-failed" });
       }
     );
+
+    const finish = (result) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      try {
+        child.kill("SIGKILL");
+      } catch {
+        // Ignore kill errors
+      }
+      try {
+        fs.rmSync(tmpDir, { recursive: true, force: true });
+      } catch {
+        // Ignore temp cleanup failure
+      }
+      resolve(result);
+    };
+
+    const timer = setTimeout(() => {
+      finish({ ok: false, reason: "probe-timeout" });
+    }, timeoutMs);
+
+    const checkEarlyFail = () => {
+      const combined = `${outBuf}\n${errBuf}`;
+      if (/Free usage limit reached|FreeUsageLimitError|ECONNREFUSED|connection was refused|retrying \(attempt/i.test(combined)) {
+        finish({ ok: false, reason: "free-limit-or-refused" });
+      }
+    };
+
+    child.stdout.on("data", (chunk) => {
+      outBuf += chunk.toString("utf8");
+      checkEarlyFail();
+    });
+
+    child.stderr.on("data", (chunk) => {
+      errBuf += chunk.toString("utf8");
+      checkEarlyFail();
+    });
+
+    child.on("error", (err) => {
+      finish({ ok: false, reason: err?.message || "probe-spawn-error" });
+    });
+
+    child.on("close", (code) => {
+      if (code === 0 && outBuf.trim().length > 0) {
+        finish({ ok: true, reason: "verified-ok" });
+      } else {
+        finish({ ok: false, reason: "probe-failed" });
+      }
+    });
   });
 }
 
@@ -443,7 +480,7 @@ class UrnetworkManager {
           continue;
         }
 
-        const reachable = await probeHttpConnect(proxyUrl, "opencode.ai:443", 5000);
+        const reachable = await probeHttpConnect(proxyUrl, "opencode.ai:443", 3000);
         if (!reachable) {
           lastReason = `${loc.name || loc.country_code} unreachable`;
           await this.removeClient(jwt, clientId);
@@ -455,7 +492,7 @@ class UrnetworkManager {
         }
 
         if (cliPath) {
-          const quotaCheck = await probeOpencodeCliQuota(proxyUrl, cliPath, 15000);
+          const quotaCheck = await probeOpencodeCliQuota(proxyUrl, cliPath, 8000);
           if (!quotaCheck.ok) {
             lastReason = `${loc.name || loc.country_code} ${quotaCheck.reason}`;
             this.onLog(`[urnetwork] skipping ${loc.name || loc.country_code}: ${quotaCheck.reason}`);
