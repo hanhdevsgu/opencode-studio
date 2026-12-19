@@ -396,6 +396,7 @@ ipcMain.handle("studio:downloadYoutubeVideo", async (_ev, rawUrl) => {
 
   await new Promise((resolve, reject) => {
     const args = [
+      "--no-playlist",
       "--js-runtimes",
       "node",
       "--newline",
