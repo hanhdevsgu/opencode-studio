@@ -92,7 +92,8 @@ async function performRotationByStrategy() {
   }
 
   if (strategy === "warp" || (strategy === "proxy-then-warp" && (!settings.proxyEnabled || rotator.proxies.length === 0))) {
-    const urRes = await urnetwork.rotate();
+    const cliPath = resolveOpenCodeCliPath(settings.cliPathOverride);
+    const urRes = await urnetwork.rotate({ maxAttempts: 4, cliPath });
     if (urRes.ok) {
       activeBuiltInWarpUrl = urRes.httpUrl;
       const snap = ipTokenTracker.onIpRotated();
@@ -217,6 +218,11 @@ async function handleAutoRotateOnLimit(triggerLine) {
   try {
     pushLog(`[auto-rotate] limit detected: ${triggerLine}`);
     const summary = await performRotationByStrategy();
+    const hasRotatedRoute = Boolean(activeBuiltInWarpUrl) || (settings.proxyEnabled && rotator.proxies.length > 0);
+    if (!hasRotatedRoute) {
+      pushLog(`[auto-rotate] rotation did not find a clean route (${summary}); skipping auto-continue.`);
+      return;
+    }
     pushLog(`[auto-rotate] rotated (${summary}), restarting server...`);
     await serverManager.start({
       port: settings.port,

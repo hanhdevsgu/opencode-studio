@@ -2,6 +2,7 @@ const fs = require("fs");
 const path = require("path");
 const http = require("http");
 const crypto = require("crypto");
+const { execFile } = require("child_process");
 
 const UR_API_BASE = "https://api.bringyour.com";
 
@@ -30,7 +31,7 @@ function buildUrnetworkProxyUrl(proxyConfigResult) {
 function selectUrnetworkLocations(locations, lastLocationId = "") {
   const list = Array.isArray(locations) ? locations : [];
   const eligible = list.filter(
-    (loc) => loc && loc.location_id && loc.stable !== false && Number(loc.provider_count) >= 20
+    (loc) => loc && loc.location_id && loc.stable !== false && Number(loc.provider_count) >= 15
   );
   const pool = eligible.length > 0
     ? eligible
@@ -39,7 +40,6 @@ function selectUrnetworkLocations(locations, lastLocationId = "") {
   const others = pool.filter((loc) => loc.location_id !== lastLocationId);
   const candidates = others.length > 0 ? others : pool;
 
-  // Shuffle Fisher-Yates so consecutive rotations jump to distinct countries/providers.
   const copy = candidates.slice();
   for (let i = copy.length - 1; i > 0; i--) {
     const j = Math.floor(Math.random() * (i + 1));
@@ -51,7 +51,7 @@ function selectUrnetworkLocations(locations, lastLocationId = "") {
 /**
  * Verify that an HTTP proxy URL can establish an HTTPS CONNECT tunnel within timeoutMs.
  */
-function probeHttpConnect(proxyUrl, targetHost = "opencode.ai:443", timeoutMs = 6000) {
+function probeHttpConnect(proxyUrl, targetHost = "opencode.ai:443", timeoutMs = 5000) {
   return new Promise((resolve) => {
     let parsed;
     try {
@@ -100,6 +100,45 @@ function probeHttpConnect(proxyUrl, targetHost = "opencode.ai:443", timeoutMs = 
   });
 }
 
+/**
+ * Probe whether a proxy has unexhausted free-tier quota using opencode-cli --standalone.
+ */
+function probeOpencodeCliQuota(proxyUrl, cliPath, timeoutMs = 15000) {
+  if (!cliPath || !fs.existsSync(cliPath)) {
+    return Promise.resolve({ ok: true, reason: "cli-probe-skipped" });
+  }
+  return new Promise((resolve) => {
+    execFile(
+      cliPath,
+      ["run", "--standalone", "OK", "-m", "opencode/deepseek-v4.1-flash-free"],
+      {
+        timeout: timeoutMs,
+        windowsHide: true,
+        env: {
+          ...process.env,
+          HTTP_PROXY: proxyUrl,
+          HTTPS_PROXY: proxyUrl,
+          http_proxy: proxyUrl,
+          https_proxy: proxyUrl,
+          NO_PROXY: "127.0.0.1,localhost",
+        },
+      },
+      (err, stdout, stderr) => {
+        const combined = `${stdout || ""}\n${stderr || ""}`;
+        if (/Free usage limit reached|FreeUsageLimitError|ECONNREFUSED|connection was refused/i.test(combined)) {
+          resolve({ ok: false, reason: "free-limit-or-refused" });
+          return;
+        }
+        if (!err && String(stdout || "").trim().length > 0) {
+          resolve({ ok: true, reason: "verified-ok" });
+          return;
+        }
+        resolve({ ok: false, reason: err?.message || "probe-failed" });
+      }
+    );
+  });
+}
+
 class UrnetworkManager {
   constructor({ profileRoot, onLog }) {
     this.profileRoot = profileRoot;
@@ -107,25 +146,37 @@ class UrnetworkManager {
     this.statePath = path.join(profileRoot, "urnetwork.json");
     this.activeClientId = "";
     this.activeProxyUrl = "";
+    this.activeJwt = "";
     this.lastLocationId = "";
     this.lastLocationName = "";
     this._cachedLocations = null;
     this._locationsFetchedAt = 0;
   }
 
-  readAccount() {
+  readState() {
     try {
-      if (!fs.existsSync(this.statePath)) return null;
+      if (!fs.existsSync(this.statePath)) return { accounts: [] };
       const parsed = JSON.parse(fs.readFileSync(this.statePath, "utf8"));
-      return parsed && parsed.by_jwt ? parsed : null;
+      if (Array.isArray(parsed?.accounts)) {
+        return { accounts: parsed.accounts.filter((a) => a && a.by_jwt) };
+      }
+      if (parsed && parsed.by_jwt) {
+        return { accounts: [parsed] };
+      }
+      return { accounts: [] };
     } catch {
-      return null;
+      return { accounts: [] };
     }
   }
 
-  saveAccount(data) {
+  saveState(state) {
     fs.mkdirSync(this.profileRoot, { recursive: true });
-    fs.writeFileSync(this.statePath, JSON.stringify(data, null, 2), "utf8");
+    const primary = state.accounts[0] || {};
+    fs.writeFileSync(
+      this.statePath,
+      JSON.stringify({ ...primary, accounts: state.accounts }, null, 2),
+      "utf8"
+    );
   }
 
   async apiFetch(endpoint, { method = "GET", jwt = "", body = null, timeoutMs = 10000 } = {}) {
@@ -149,12 +200,7 @@ class UrnetworkManager {
     return { status: res.status, ok: res.ok, json, text };
   }
 
-  async ensureAccount() {
-    const existing = this.readAccount();
-    if (existing && existing.by_jwt) {
-      return existing;
-    }
-
+  async createGuestAccount() {
     const suffix = crypto.randomBytes(4).toString("hex");
     const res = await this.apiFetch("/auth/network-create", {
       method: "POST",
@@ -176,10 +222,35 @@ class UrnetworkManager {
       network_id: res.json.network.network_id || "",
       network_name: res.json.network.network_name || "",
       created_at: new Date().toISOString(),
+      cooldownUntil: 0,
     };
-    this.saveAccount(record);
+    const state = this.readState();
+    state.accounts.push(record);
+    this.saveState(state);
     this.onLog(`[urnetwork] created guest account ${record.network_name}`);
     return record;
+  }
+
+  async pickAvailableAccount() {
+    const state = this.readState();
+    const now = Date.now();
+    const ready = state.accounts.find((a) => !a.cooldownUntil || Number(a.cooldownUntil) <= now);
+    if (ready) return ready;
+
+    try {
+      return await this.createGuestAccount();
+    } catch {
+      return state.accounts[0] || null;
+    }
+  }
+
+  markAccountCooldown(jwt, ms = 62000) {
+    const state = this.readState();
+    const acc = state.accounts.find((a) => a.by_jwt === jwt);
+    if (acc) {
+      acc.cooldownUntil = Date.now() + ms;
+      this.saveState(state);
+    }
   }
 
   async getLocations(jwt) {
@@ -222,17 +293,19 @@ class UrnetworkManager {
     } catch {
       // Ignore cleanup errors
     }
-    this.activeClientId = "";
-    this.activeProxyUrl = "";
+    if (this.activeJwt === jwt) {
+      this.activeClientId = "";
+      this.activeProxyUrl = "";
+    }
   }
 
-  async rotate({ maxAttempts = 3 } = {}) {
+  async rotate({ maxAttempts = 4, cliPath = "" } = {}) {
     try {
-      const account = await this.ensureAccount();
-      const jwt = account.by_jwt;
-
-      // Free plan allows 1 active proxy at a time; remove existing proxies first.
-      await this.cleanupAllProxies(jwt);
+      let account = await this.pickAvailableAccount();
+      if (!account || !account.by_jwt) {
+        return { ok: false, reason: "no URnetwork account available" };
+      }
+      let jwt = account.by_jwt;
 
       const locations = await this.getLocations(jwt);
       const candidates = selectUrnetworkLocations(locations, this.lastLocationId);
@@ -240,11 +313,15 @@ class UrnetworkManager {
         return { ok: false, reason: "no URnetwork locations available" };
       }
 
-      const limit = Math.min(maxAttempts, candidates.length);
-      let lastReason = "tunnel probe timed out";
+      let lastReason = "no clean node found";
+      let tried = 0;
 
-      for (let i = 0; i < limit; i++) {
-        const loc = candidates[i];
+      for (const loc of candidates) {
+        if (tried >= maxAttempts) break;
+        tried += 1;
+
+        await this.cleanupAllProxies(jwt);
+
         const authRes = await this.apiFetch("/network/auth-client", {
           method: "POST",
           jwt,
@@ -268,6 +345,12 @@ class UrnetworkManager {
         if (!authRes.ok || errMsg) {
           lastReason = errMsg || `HTTP ${authRes.status}`;
           if (authRes.json?.error?.client_limit_exceeded) {
+            this.markAccountCooldown(jwt, 62000);
+            const nextAcc = await this.pickAvailableAccount();
+            if (nextAcc && nextAcc.by_jwt !== jwt && (!nextAcc.cooldownUntil || nextAcc.cooldownUntil <= Date.now())) {
+              jwt = nextAcc.by_jwt;
+              continue;
+            }
             return { ok: false, reason: lastReason };
           }
           continue;
@@ -281,13 +364,24 @@ class UrnetworkManager {
           continue;
         }
 
-        const reachable = await probeHttpConnect(proxyUrl, "opencode.ai:443", 6000);
+        const reachable = await probeHttpConnect(proxyUrl, "opencode.ai:443", 5000);
         if (!reachable) {
-          lastReason = `${loc.name || loc.country_code} proxy unreachable`;
+          lastReason = `${loc.name || loc.country_code} unreachable`;
           await this.removeClient(jwt, clientId);
           continue;
         }
 
+        if (cliPath) {
+          const quotaCheck = await probeOpencodeCliQuota(proxyUrl, cliPath, 15000);
+          if (!quotaCheck.ok) {
+            lastReason = `${loc.name || loc.country_code} ${quotaCheck.reason}`;
+            this.onLog(`[urnetwork] skipping ${loc.name || loc.country_code}: ${quotaCheck.reason}`);
+            await this.removeClient(jwt, clientId);
+            continue;
+          }
+        }
+
+        this.activeJwt = jwt;
         this.activeClientId = clientId;
         this.activeProxyUrl = proxyUrl;
         this.lastLocationId = loc.location_id;
@@ -308,9 +402,11 @@ class UrnetworkManager {
   }
 
   async stop() {
-    const account = this.readAccount();
-    if (account?.by_jwt) {
-      await this.cleanupAllProxies(account.by_jwt);
+    const state = this.readState();
+    for (const acc of state.accounts) {
+      if (acc?.by_jwt) {
+        await this.cleanupAllProxies(acc.by_jwt);
+      }
     }
   }
 }
