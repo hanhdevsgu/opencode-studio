@@ -172,7 +172,7 @@ class OpenCodeServerManager {
       } catch {
         // Ignore transient log read errors.
       }
-    }, 700);
+    }, 250);
   }
 
   stopLogTailer() {

@@ -10,6 +10,7 @@ const {
 const { buildWireproxyConfig } = require("../src/main/warpTunnel");
 const { extractYouTubeVideoId } = require("../src/main/youtubeHelper");
 const { sumStatsTokens, formatTokenCount, IpTokenTracker } = require("../src/main/tokenStats");
+const { buildUrnetworkProxyUrl, selectUrnetworkLocations } = require("../src/main/urnetwork");
 
 test("parseProxyList validates, normalizes, deduplicates, and separates invalid entries", () => {
   const input = [
@@ -137,4 +138,27 @@ test("sumStatsTokens and formatTokenCount compute total tokens cleanly", () => {
   const s3 = tracker.onIpRotated();
   assert.equal(s3.trackedIps, 2);
   assert.equal(s3.currentIp.total, 0);
+});
+
+test("buildUrnetworkProxyUrl and selectUrnetworkLocations format HTTP proxy and filter locations", () => {
+  const url = buildUrnetworkProxyUrl({
+    http_proxy_url: "http://by-us-fmt-5-edge-1.bringyour.com:7118",
+    auth_token: "TOKEN123",
+  });
+  assert.equal(url, "http://TOKEN123:x@by-us-fmt-5-edge-1.bringyour.com:7118/");
+  assert.equal(buildUrnetworkProxyUrl({}), "");
+
+  const picked = selectUrnetworkLocations(
+    [
+      { location_id: "a", stable: true, provider_count: 50 },
+      { location_id: "b", stable: true, provider_count: 100 },
+      { location_id: "c", stable: false, provider_count: 200 },
+      { location_id: "d", stable: true, provider_count: 3 },
+    ],
+    "a"
+  );
+  assert.deepEqual(
+    picked.map((x) => x.location_id),
+    ["b"]
+  );
 });

@@ -39,6 +39,7 @@ const {
   writeStudioSettings,
 } = require("./profileManager");
 const { WarpTunnelManager } = require("./warpTunnel");
+const { UrnetworkManager } = require("./urnetwork");
 
 let mainWindow = null;
 let autoRotateTimer = null;
@@ -66,6 +67,10 @@ const warpTunnel = new WarpTunnelManager({
   httpPort: 41891,
   onLog: (line) => pushLog(line),
 });
+const urnetwork = new UrnetworkManager({
+  profileRoot: PROFILE_ROOT,
+  onLog: (line) => pushLog(line),
+});
 
 let activeBuiltInWarpUrl = "";
 
@@ -87,28 +92,39 @@ async function performRotationByStrategy() {
   }
 
   if (strategy === "warp" || (strategy === "proxy-then-warp" && (!settings.proxyEnabled || rotator.proxies.length === 0))) {
-    const cliRes = await rotateWarp();
-    if (cliRes.installed && cliRes.ok) {
-      activeBuiltInWarpUrl = cliRes.proxyUrl || "";
+    const urRes = await urnetwork.rotate();
+    if (urRes.ok) {
+      activeBuiltInWarpUrl = urRes.httpUrl;
       const snap = ipTokenTracker.onIpRotated();
       if (mainWindow && !mainWindow.isDestroyed()) {
         mainWindow.webContents.send("studio:tokenStats", snap);
       }
-      details.push(`warp-cli -> ${activeBuiltInWarpUrl || "reconnected"}`);
-    } else if (warpTunnel.isAvailable()) {
-      const res = await warpTunnel.rotate();
-      if (res.ok) {
-        activeBuiltInWarpUrl = res.httpUrl;
+      details.push(`urnetwork (${urRes.location}) -> ${maskProxyUrl(urRes.httpUrl)}`);
+    } else {
+      pushLog(`[urnetwork] fallback (${urRes.reason})`);
+      let cliRes = await rotateWarp();
+      if (cliRes.installed && cliRes.ok) {
+        activeBuiltInWarpUrl = cliRes.proxyUrl || "";
         const snap = ipTokenTracker.onIpRotated();
         if (mainWindow && !mainWindow.isDestroyed()) {
           mainWindow.webContents.send("studio:tokenStats", snap);
         }
-        details.push(`warp-1.1.1.1 -> ${res.httpUrl}`);
+        details.push(`warp-cli -> ${activeBuiltInWarpUrl || "reconnected"}`);
+      } else if (warpTunnel.isAvailable()) {
+        const res = await warpTunnel.rotate();
+        if (res.ok) {
+          activeBuiltInWarpUrl = res.httpUrl;
+          const snap = ipTokenTracker.onIpRotated();
+          if (mainWindow && !mainWindow.isDestroyed()) {
+            mainWindow.webContents.send("studio:tokenStats", snap);
+          }
+          details.push(`warp-1.1.1.1 -> ${res.httpUrl}`);
+        } else {
+          details.push(`warp-1.1.1.1 failed (${res.reason})`);
+        }
       } else {
-        details.push(`warp-1.1.1.1 failed (${res.reason})`);
+        details.push(`warp-cli -> ${cliRes.output}`);
       }
-    } else {
-      details.push(`warp-cli -> ${cliRes.output}`);
     }
   }
 
@@ -609,6 +625,7 @@ ipcMain.handle("studio:getTokenStats", async () => refreshAndBroadcastTokenStats
 ipcMain.handle("studio:resetApp", async () => {
   cachedStartupStream = null;
   activeBuiltInWarpUrl = "";
+  await urnetwork.stop();
   await warpTunnel.stop();
   settings = resetProfileToClean();
   ipTokenTracker.trackedIps = 1;
@@ -674,6 +691,7 @@ app.on("before-quit", () => {
     clearInterval(tokenStatsTimer);
     tokenStatsTimer = null;
   }
+  void urnetwork.stop();
   warpTunnel.detachForQuit();
   serverManager.detachForQuit();
 });
