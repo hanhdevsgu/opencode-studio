@@ -299,7 +299,7 @@ class UrnetworkManager {
     }
   }
 
-  async rotate({ maxAttempts = 4, cliPath = "" } = {}) {
+  async rotate({ maxAttempts = 3 } = {}) {
     try {
       let account = await this.pickAvailableAccount();
       if (!account || !account.by_jwt) {
@@ -369,16 +369,6 @@ class UrnetworkManager {
           lastReason = `${loc.name || loc.country_code} unreachable`;
           await this.removeClient(jwt, clientId);
           continue;
-        }
-
-        if (cliPath) {
-          const quotaCheck = await probeOpencodeCliQuota(proxyUrl, cliPath, 15000);
-          if (!quotaCheck.ok) {
-            lastReason = `${loc.name || loc.country_code} ${quotaCheck.reason}`;
-            this.onLog(`[urnetwork] skipping ${loc.name || loc.country_code}: ${quotaCheck.reason}`);
-            await this.removeClient(jwt, clientId);
-            continue;
-          }
         }
 
         this.activeJwt = jwt;

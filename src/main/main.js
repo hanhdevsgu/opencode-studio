@@ -74,7 +74,16 @@ const urnetwork = new UrnetworkManager({
 
 let activeBuiltInWarpUrl = "";
 
+const ROTATE_LOG_PATH = path.join(PROFILE_ROOT, "rotate.log");
+
 function pushLog(line) {
+  if (typeof line === "string" && line.trim()) {
+    try {
+      fs.appendFileSync(ROTATE_LOG_PATH, `[${new Date().toISOString()}] ${line}\n`, "utf8");
+    } catch {
+      // Ignore rotate log write errors.
+    }
+  }
   if (isRateLimitLogLine(line) && rateLimitGuard.canTrigger()) {
     void handleAutoRotateOnLimit(line);
   }
@@ -92,8 +101,7 @@ async function performRotationByStrategy() {
   }
 
   if (strategy === "warp" || (strategy === "proxy-then-warp" && (!settings.proxyEnabled || rotator.proxies.length === 0))) {
-    const cliPath = resolveOpenCodeCliPath(settings.cliPathOverride);
-    const urRes = await urnetwork.rotate({ maxAttempts: 4, cliPath });
+    const urRes = await urnetwork.rotate({ maxAttempts: 3 });
     if (urRes.ok) {
       activeBuiltInWarpUrl = urRes.httpUrl;
       const snap = ipTokenTracker.onIpRotated();
@@ -719,18 +727,9 @@ app.whenReady().then(async () => {
   );
 
   const serverBootPromise = (async () => {
-    const warpStatus = await getWarpStatus();
-    if (warpStatus.ok && /Status update:\s*Connected/i.test(warpStatus.output)) {
-      const warpProxyUrl = await getWarpProxyUrl();
-      if (warpProxyUrl) {
-        activeBuiltInWarpUrl = warpProxyUrl;
-      }
-    }
-    if (!activeBuiltInWarpUrl) {
-      const existingWarp = await warpTunnel.restoreIfRunning();
-      if (existingWarp && existingWarp.ok) {
-        activeBuiltInWarpUrl = existingWarp.httpUrl;
-      }
+    const existingWarp = await warpTunnel.restoreIfRunning();
+    if (existingWarp && existingWarp.ok) {
+      activeBuiltInWarpUrl = existingWarp.httpUrl;
     }
     return serverManager.start({
       port: settings.port,
