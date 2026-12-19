@@ -116,7 +116,7 @@ window.addEventListener("keydown", (ev) => {
 
 function renderServerStatus(st) {
   currentServerUrl = st.authUrl || st.url || currentServerUrl;
-  serverStatusText.textContent = st.status === "running" ? `:${st.port}` : st.status;
+  serverStatusText.textContent = st.status === "running" ? "Logs" : st.status;
   cliPathLabel.textContent = st.cliPath ? `Binary: ${st.cliPath} (${st.url})` : "Resolving opencode-cli...";
 
   serverDot.className = "dot";

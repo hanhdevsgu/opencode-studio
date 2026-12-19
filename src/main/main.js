@@ -154,7 +154,7 @@ function createWindow() {
     minHeight: 720,
     backgroundColor: "#0b0d12",
     title: "OpenCode Studio",
-    icon: path.join(__dirname, "..", "renderer", "assets", "opencode-icon.png"),
+    icon: path.join(__dirname, "..", "renderer", "assets", "luffy-logo.png"),
     webPreferences: {
       preload: path.join(__dirname, "preload.js"),
       contextIsolation: true,
