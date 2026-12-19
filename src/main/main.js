@@ -40,6 +40,7 @@ const {
 } = require("./profileManager");
 const { WarpTunnelManager } = require("./warpTunnel");
 const { UrnetworkManager, LocalProxyRelay, probeHttpConnect } = require("./urnetwork");
+const { PublicProxyPool } = require("./publicProxyPool");
 
 let mainWindow = null;
 let autoRotateTimer = null;
@@ -71,6 +72,7 @@ const urnetwork = new UrnetworkManager({
   profileRoot: PROFILE_ROOT,
   onLog: (line) => pushLog(line),
 });
+const publicProxyPool = new PublicProxyPool((line) => pushLog(line));
 const localRelay = new LocalProxyRelay((line) => pushLog(line));
 
 let activeBuiltInWarpUrl = "";
@@ -103,17 +105,49 @@ async function performRotationByStrategy() {
   }
 
   if (strategy === "warp" || (strategy === "proxy-then-warp" && (!settings.proxyEnabled || rotator.proxies.length === 0))) {
-    const urRes = await urnetwork.rotate({ maxAttempts: 6 });
-    if (urRes.ok) {
-      activeBuiltInWarpUrl = urRes.httpUrl;
+    if (activeBuiltInWarpUrl && !activeBuiltInWarpUrl.includes("bringyour.com")) {
+      publicProxyPool.markBurned(activeBuiltInWarpUrl);
+    }
+
+    let chosenUrl = "";
+    let chosenLabel = "";
+
+    // 1. Fast path: pop a pre-verified non-429 public proxy if ready in background pool.
+    if (publicProxyPool.cleanPool.length > 0) {
+      chosenUrl = await publicProxyPool.popCleanProxy();
+      if (chosenUrl) chosenLabel = `proxy-pool -> ${maskProxyUrl(chosenUrl)}`;
+    }
+
+    // 2. Primary residential path: URnetwork (best_available + multi-location with 429 check).
+    if (!chosenUrl) {
+      const urRes = await urnetwork.rotate({ maxAttempts: 8 });
+      if (urRes.ok) {
+        chosenUrl = urRes.httpUrl;
+        chosenLabel = `urnetwork (${urRes.location}) -> ${maskProxyUrl(urRes.httpUrl)}`;
+      } else {
+        pushLog(`[urnetwork] fallback (${urRes.reason})`);
+      }
+    }
+
+    // 3. Scan fresh public HTTP proxies in parallel if URnetwork found no clean IP.
+    if (!chosenUrl) {
+      chosenUrl = await publicProxyPool.popCleanProxy();
+      if (chosenUrl) chosenLabel = `proxy-pool -> ${maskProxyUrl(chosenUrl)}`;
+    }
+
+    if (chosenUrl) {
+      activeBuiltInWarpUrl = chosenUrl;
       localRelay.setUpstream(activeBuiltInWarpUrl);
       const snap = ipTokenTracker.onIpRotated();
       if (mainWindow && !mainWindow.isDestroyed()) {
         mainWindow.webContents.send("studio:tokenStats", snap);
       }
-      details.push(`urnetwork (${urRes.location}) -> ${maskProxyUrl(urRes.httpUrl)}`);
+      details.push(chosenLabel);
+      // Refill pool in background for next rotation
+      if (publicProxyPool.cleanPool.length < 2) {
+        void publicProxyPool.refill(120, 4);
+      }
     } else {
-      pushLog(`[urnetwork] fallback (${urRes.reason})`);
       let cliRes = await rotateWarp();
       if (cliRes.installed && cliRes.ok && cliRes.proxyUrl && (await probeHttpConnect(cliRes.proxyUrl, "opencode.ai:443", 3000))) {
         activeBuiltInWarpUrl = cliRes.proxyUrl;
@@ -141,7 +175,7 @@ async function performRotationByStrategy() {
       } else {
         activeBuiltInWarpUrl = "";
         localRelay.setUpstream("");
-        details.push(`fallback skipped (no reachable warp proxy)`);
+        details.push(`fallback skipped (no clean proxy found)`);
       }
     }
   }
@@ -756,6 +790,7 @@ app.whenReady().then(async () => {
   createWindow();
   configureAutoRotateTimer();
   void resolveAndSendStartupStream();
+  void publicProxyPool.refill(120, 4);
   await serverBootPromise;
   setTimeout(() => {
     void refreshAndBroadcastIp();

@@ -4,6 +4,7 @@ const path = require("path");
 const http = require("http");
 const crypto = require("crypto");
 const { execFile, spawn } = require("child_process");
+const { probeHttpProxyForOpenCode } = require("./publicProxyPool");
 
 const UR_API_BASE = "https://api.bringyour.com";
 
@@ -431,24 +432,32 @@ class UrnetworkManager {
       let lastReason = "no clean node found";
       let tried = 0;
 
-      for (const loc of candidates) {
+      // Try best_available: true first (matching opencode-infinite urnetwork.rs), then diverse locations.
+      const plan = [
+        { location_id: "", name: "best-available", bestAvailable: true },
+        ...candidates,
+      ];
+
+      for (const loc of plan) {
         if (tried >= maxAttempts) break;
         tried += 1;
 
         await this.cleanupAllProxies(jwt);
 
+        const locationConfig = loc.bestAvailable
+          ? { best_available: true }
+          : { location_id: loc.location_id };
+
         const authRes = await this.apiFetch("/network/auth-client", {
           method: "POST",
           jwt,
           body: {
-            description: "opencode-studio",
-            device_spec: "windows-x64",
+            description: "OpenCode Infinite",
+            device_spec: "opencode",
             proxy_config: {
               initial_device_state: {
                 location: {
-                  connect_location_id: {
-                    location_id: loc.location_id,
-                  },
+                  connect_location_id: locationConfig,
                 },
               },
             },
@@ -480,25 +489,16 @@ class UrnetworkManager {
           continue;
         }
 
-        const reachable = await probeHttpConnect(proxyUrl, "opencode.ai:443", 3000);
-        if (!reachable) {
-          lastReason = `${loc.name || loc.country_code} unreachable`;
+        const probe = await probeHttpProxyForOpenCode(proxyUrl, 4500);
+        if (!probe.ok) {
+          lastReason = `${loc.name || loc.country_code} ${probe.reason}`;
+          this.onLog(`[urnetwork] skipping ${loc.name || loc.country_code}: ${probe.reason}`);
           await this.removeClient(jwt, clientId);
           continue;
         }
 
         if (this.readState().accounts.length < 10) {
           void this.createGuestAccountViaProxy(proxyUrl);
-        }
-
-        if (cliPath) {
-          const quotaCheck = await probeOpencodeCliQuota(proxyUrl, cliPath, 6000);
-          if (!quotaCheck.ok) {
-            lastReason = `${loc.name || loc.country_code} ${quotaCheck.reason}`;
-            this.onLog(`[urnetwork] skipping ${loc.name || loc.country_code}: ${quotaCheck.reason}`);
-            await this.removeClient(jwt, clientId);
-            continue;
-          }
         }
 
         this.activeJwt = jwt;
