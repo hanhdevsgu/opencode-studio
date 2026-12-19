@@ -218,24 +218,31 @@ async function getWarpProxyUrl() {
   return `http://127.0.0.1:${match[1]}`;
 }
 
+let nextWarpProtocol = "WireGuard";
+
 async function rotateWarp() {
-  const disc = await runWarpCli(["disconnect"]);
-  if (!disc.installed) return { ...disc, proxyUrl: null };
-  await new Promise((r) => setTimeout(r, 600));
-  const conn = await runWarpCli(["connect"]);
+  const targetProto = nextWarpProtocol;
+  nextWarpProtocol = targetProto === "WireGuard" ? "MASQUE" : "WireGuard";
+  const protoRes = await runWarpCli(["tunnel", "protocol", "set", targetProto]);
+  if (!protoRes.installed) return { ...protoRes, proxyUrl: null };
+  if (!protoRes.ok) {
+    await runWarpCli(["disconnect"]);
+    await new Promise((r) => setTimeout(r, 600));
+    await runWarpCli(["connect"]);
+  }
   let st = await runWarpCli(["status"]);
-  const deadline = Date.now() + 5000;
+  const deadline = Date.now() + 6000;
   while (Date.now() < deadline && !/Status update:\s*Connected/i.test(st.output)) {
     await new Promise((r) => setTimeout(r, 250));
     st = await runWarpCli(["status"]);
   }
-  const connected = conn.ok && /Status update:\s*Connected/i.test(st.output);
+  const connected = /Status update:\s*Connected/i.test(st.output);
   const proxyUrl = connected ? await getWarpProxyUrl() : null;
   return {
     installed: true,
     ok: connected,
     proxyUrl,
-    output: st.output || conn.output,
+    output: st.output || protoRes.output,
   };
 }
 
