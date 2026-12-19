@@ -7,8 +7,11 @@ const { pathToFileURL } = require("node:url");
 
 app.commandLine.appendSwitch("autoplay-policy", "no-user-gesture-required");
 app.commandLine.appendSwitch("enable-gpu-rasterization");
+app.commandLine.appendSwitch("enable-accelerated-video-decode");
 app.commandLine.appendSwitch("enable-zero-copy");
 app.commandLine.appendSwitch("ignore-gpu-blocklist");
+app.commandLine.appendSwitch("disable-renderer-backgrounding");
+app.commandLine.appendSwitch("disable-background-timer-throttling");
 const {
   AutoRotateGuard,
   ProxyRotator,
@@ -55,13 +58,6 @@ const warpTunnel = new WarpTunnelManager({
 let activeBuiltInWarpUrl = "";
 
 function pushLog(line) {
-  logBuffer.push(line);
-  if (logBuffer.length > MAX_LOGS) {
-    logBuffer.splice(0, logBuffer.length - MAX_LOGS);
-  }
-  if (mainWindow && !mainWindow.isDestroyed()) {
-    mainWindow.webContents.send("studio:log", line);
-  }
   if (settings.autoRotateOnLimit && isRateLimitLogLine(line) && rateLimitGuard.canTrigger()) {
     void handleAutoRotateOnLimit(line);
   }
@@ -396,7 +392,7 @@ ipcMain.handle("studio:downloadYoutubeVideo", async (_ev, rawUrl) => {
     }
   };
 
-  emitProgress("Đang lấy thông tin & tải video chất lượng cao (1080p/60fps)...");
+  emitProgress("Đang lấy thông tin & tải video...");
 
   await new Promise((resolve, reject) => {
     const args = [
@@ -404,7 +400,7 @@ ipcMain.handle("studio:downloadYoutubeVideo", async (_ev, rawUrl) => {
       "node",
       "--newline",
       "-f",
-      "bestvideo[height<=1080][ext=mp4]+bestaudio[ext=m4a]/bestvideo[height<=1080]+bestaudio/best",
+      "bestvideo[vcodec^=avc1][height<=1080]+bestaudio[acodec^=mp4a]/bestvideo[height<=1080][ext=mp4]+bestaudio[ext=m4a]/best[ext=mp4]/best",
       "--merge-output-format",
       "mp4",
       "-o",

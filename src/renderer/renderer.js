@@ -1,6 +1,4 @@
 const hudPill = document.getElementById("hudPill");
-const serverDot = document.getElementById("serverDot");
-const cliPathLabel = document.getElementById("cliPathLabel");
 const pillIpText = document.getElementById("pillIpText");
 const publicIpText = document.getElementById("publicIpText");
 
@@ -14,6 +12,10 @@ const videoToggleLabel = document.getElementById("videoToggleLabel");
 const inpYoutubeUrl = document.getElementById("inpYoutubeUrl");
 const rngVideoOpacity = document.getElementById("rngVideoOpacity");
 const lblVideoOpacity = document.getElementById("lblVideoOpacity");
+const rngVideoSeek = document.getElementById("rngVideoSeek");
+const lblVideoTime = document.getElementById("lblVideoTime");
+const btnVideoPlayPause = document.getElementById("btnVideoPlayPause");
+const btnVideoReplay = document.getElementById("btnVideoReplay");
 const videoProgressText = document.getElementById("videoProgressText");
 const webviewPlaceholder = document.getElementById("webviewPlaceholder");
 const placeholderText = document.getElementById("placeholderText");
@@ -28,26 +30,19 @@ const rotatorSaveMsg = document.getElementById("rotatorSaveMsg");
 const warpStatusText = document.getElementById("warpStatusText");
 const probeResults = document.getElementById("probeResults");
 
-const profileDirLabel = document.getElementById("profileDirLabel");
-const inpPort = document.getElementById("inpPort");
-const inpCliPath = document.getElementById("inpCliPath");
-const txtOpenCodeConfig = document.getElementById("txtOpenCodeConfig");
-const advancedSaveMsg = document.getElementById("advancedSaveMsg");
 const txtAgentsMd = document.getElementById("txtAgentsMd");
 const agentsSaveMsg = document.getElementById("agentsSaveMsg");
 const chkAgentsEnabled = document.getElementById("chkAgentsEnabled");
 const chkAgentsQuick = document.getElementById("chkAgentsQuick");
 const agentsToggleLabel = document.getElementById("agentsToggleLabel");
 
-const logOutput = document.getElementById("logOutput");
-const inpLogFilter = document.getElementById("inpLogFilter");
-const chkLogAutoScroll = document.getElementById("chkLogAutoScroll");
-
 let currentServerUrl = "http://127.0.0.1:28900";
 let loadedWebviewUrl = "";
 let wallpaperDataUrl = "";
 let hasBgVideo = false;
-const allLogs = [];
+let isSeeking = false;
+let currentPort = 28900;
+let currentCliPath = "";
 
 async function getWallpaperDataUrl() {
   if (wallpaperDataUrl) return wallpaperDataUrl;
@@ -91,14 +86,12 @@ webview.addEventListener("dom-ready", async () => {
 
 function openModal(id) {
   document.getElementById(id).classList.remove("hidden");
-  if (id === "modalLogs") renderLogs();
 }
 
 function closeModal(id) {
   document.getElementById(id).classList.add("hidden");
 }
 
-document.getElementById("btnOpenLogs").addEventListener("click", () => openModal("modalLogs"));
 document.getElementById("btnOpenVideoModal").addEventListener("click", () => openModal("modalVideo"));
 document.getElementById("btnOpenIpModal").addEventListener("click", () => openModal("modalIp"));
 document.getElementById("btnOpenAgentsModal").addEventListener("click", () => openModal("modalAgents"));
@@ -121,13 +114,65 @@ window.addEventListener("keydown", (ev) => {
   }
 });
 
+function formatTime(seconds) {
+  if (!Number.isFinite(seconds) || seconds < 0) return "00:00";
+  const total = Math.floor(seconds);
+  const h = Math.floor(total / 3600);
+  const m = Math.floor((total % 3600) / 60);
+  const s = total % 60;
+  const mm = String(m).padStart(2, "0");
+  const ss = String(s).padStart(2, "0");
+  return h > 0 ? `${h}:${mm}:${ss}` : `${mm}:${ss}`;
+}
+
+function updateVideoTimeDisplay() {
+  const dur = bgVideo.duration;
+  const cur = bgVideo.currentTime;
+  lblVideoTime.textContent = `${formatTime(cur)} / ${formatTime(dur)}`;
+  if (!isSeeking && Number.isFinite(dur) && dur > 0) {
+    rngVideoSeek.value = String(Math.round((cur / dur) * 1000));
+  }
+  btnVideoPlayPause.textContent = bgVideo.paused ? "Phát tiếp" : "Tạm dừng";
+}
+
+bgVideo.addEventListener("timeupdate", updateVideoTimeDisplay);
+bgVideo.addEventListener("loadedmetadata", updateVideoTimeDisplay);
+bgVideo.addEventListener("play", updateVideoTimeDisplay);
+bgVideo.addEventListener("pause", updateVideoTimeDisplay);
+
+rngVideoSeek.addEventListener("mousedown", () => { isSeeking = true; });
+rngVideoSeek.addEventListener("touchstart", () => { isSeeking = true; });
+rngVideoSeek.addEventListener("input", () => {
+  const dur = bgVideo.duration;
+  if (Number.isFinite(dur) && dur > 0) {
+    const target = (Number(rngVideoSeek.value) / 1000) * dur;
+    lblVideoTime.textContent = `${formatTime(target)} / ${formatTime(dur)}`;
+  }
+});
+rngVideoSeek.addEventListener("change", () => {
+  const dur = bgVideo.duration;
+  if (Number.isFinite(dur) && dur > 0) {
+    bgVideo.currentTime = (Number(rngVideoSeek.value) / 1000) * dur;
+  }
+  isSeeking = false;
+});
+
+btnVideoPlayPause.addEventListener("click", () => {
+  if (bgVideo.paused) {
+    bgVideo.play().catch(() => {});
+  } else {
+    bgVideo.pause();
+  }
+});
+
+btnVideoReplay.addEventListener("click", () => {
+  bgVideo.currentTime = 0;
+  bgVideo.play().catch(() => {});
+});
+
 function renderServerStatus(st) {
   currentServerUrl = st.authUrl || st.url || currentServerUrl;
-  cliPathLabel.textContent = st.cliPath ? `Binary: ${st.cliPath} (${st.url})` : "Resolving opencode-cli...";
-
-  serverDot.className = "dot";
   if (st.status === "running") {
-    serverDot.classList.add("running");
     webviewPlaceholder.classList.add("hidden");
     webview.classList.remove("hidden");
     if (loadedWebviewUrl !== currentServerUrl) {
@@ -135,8 +180,6 @@ function renderServerStatus(st) {
       webview.src = currentServerUrl;
     }
   } else {
-    if (st.status === "starting") serverDot.classList.add("starting");
-    if (st.status === "error") serverDot.classList.add("error");
     webviewPlaceholder.classList.remove("hidden");
     webview.classList.add("hidden");
     placeholderText.textContent = st.lastError
@@ -146,8 +189,7 @@ function renderServerStatus(st) {
 }
 
 function renderIpBadge(res) {
-  const modeLabel = chkProxyEnabled.checked ? "Proxy" : "WARP";
-  pillIpText.textContent = modeLabel;
+  pillIpText.textContent = chkProxyEnabled.checked ? "Proxy" : "WARP";
   if (res && res.ok && res.ip) {
     publicIpText.textContent = `Public IP: ${res.ip}`;
   } else if (res && res.error) {
@@ -161,43 +203,6 @@ function syncAgentsToggleUi(enabled) {
   agentsToggleLabel.textContent = enabled ? "ON" : "OFF";
 }
 
-function classifyLogLine(line) {
-  if (/error|fail|403|429|FreeTierError/i.test(line)) return "is-error";
-  if (/\[auto-rotate\]|\[warp\]|\[rotator\]/i.test(line)) return "is-rotate";
-  if (/\[studio\]|\[ui\]/i.test(line)) return "is-studio";
-  return "";
-}
-
-function renderLogs() {
-  const filter = inpLogFilter.value.trim().toLowerCase();
-  const visible = filter
-    ? allLogs.filter((line) => line.toLowerCase().includes(filter))
-    : allLogs;
-
-  logOutput.innerHTML = "";
-  const frag = document.createDocumentFragment();
-  for (const line of visible) {
-    const div = document.createElement("div");
-    div.className = `log-line ${classifyLogLine(line)}`.trim();
-    div.textContent = line;
-    frag.appendChild(div);
-  }
-  logOutput.appendChild(frag);
-  if (chkLogAutoScroll.checked) {
-    logOutput.scrollTop = logOutput.scrollHeight;
-  }
-}
-
-function appendLog(line) {
-  allLogs.push(line);
-  if (allLogs.length > 500) {
-    allLogs.splice(0, allLogs.length - 500);
-  }
-  if (!document.getElementById("modalLogs").classList.contains("hidden")) {
-    renderLogs();
-  }
-}
-
 async function saveRotatorSettings() {
   const res = await window.studioApi.saveSettings({
     autoRotateOnLimit: chkAutoRotateOnLimit.checked,
@@ -206,8 +211,8 @@ async function saveRotatorSettings() {
     rotationMode: selRotationMode.value,
     autoRotateSeconds: Number(inpAutoRotate.value) || 0,
     proxiesRaw: txtProxies.value,
-    port: Number(inpPort.value) || 28900,
-    cliPathOverride: inpCliPath.value.trim(),
+    port: currentPort,
+    cliPathOverride: currentCliPath,
   });
   rotatorSaveMsg.textContent = res.invalidProxies.length
     ? `Đã lưu (bỏ qua ${res.invalidProxies.length} proxy lỗi)`
@@ -258,7 +263,7 @@ document.getElementById("btnSaveRotator").addEventListener("click", async () => 
 });
 
 document.getElementById("btnCheckIp").addEventListener("click", async () => {
-  pillIpText.textContent = "IP: Checking...";
+  publicIpText.textContent = "Public IP: Checking...";
   const res = await window.studioApi.checkPublicIp();
   renderIpBadge(res);
 });
@@ -328,73 +333,25 @@ document.getElementById("btnSaveAgentsAll").addEventListener("click", async () =
   closeModal("modalAgents");
 });
 
-document.getElementById("btnPickCli").addEventListener("click", async () => {
-  const picked = await window.studioApi.pickCliPath();
-  if (picked) inpCliPath.value = picked;
-});
-
-document.getElementById("btnSaveAdvanced").addEventListener("click", async () => {
-  try {
-    await window.studioApi.saveOpenCodeConfig(txtOpenCodeConfig.value);
-    await saveRotatorSettings();
-    loadedWebviewUrl = "";
-    await window.studioApi.restartServer();
-    advancedSaveMsg.textContent = "Đã lưu & restart";
-  } catch (err) {
-    advancedSaveMsg.textContent = `Lỗi JSON: ${err.message}`;
-  }
-});
-
-inpLogFilter.addEventListener("input", renderLogs);
-
-document.getElementById("btnCopyLogs").addEventListener("click", async () => {
-  await navigator.clipboard.writeText(allLogs.join("\n"));
-});
-
-document.getElementById("btnClearLogs").addEventListener("click", () => {
-  allLogs.length = 0;
-  renderLogs();
-});
-
-document.getElementById("btnReloadWebview").addEventListener("click", () => {
-  if (webview.src) webview.reload();
-});
-
-document.getElementById("btnRestartServer").addEventListener("click", async () => {
-  loadedWebviewUrl = "";
-  await window.studioApi.restartServer();
-});
-
-document.getElementById("btnOpenBrowser").addEventListener("click", () => {
-  window.studioApi.openExternalUrl(currentServerUrl);
-});
-
 window.studioApi.onServerStatus(renderServerStatus);
 window.studioApi.onIpUpdated(renderIpBadge);
-window.studioApi.onAutoRotated((info) => {
+window.studioApi.onAutoRotated(() => {
   loadedWebviewUrl = "";
-  appendLog(`[ui] auto-rotated (${info.summary})`);
 });
-window.studioApi.onLog(appendLog);
 
 (async () => {
   const boot = await window.studioApi.getBootstrap();
+  currentPort = boot.settings.port || 28900;
+  currentCliPath = boot.settings.cliPathOverride || "";
   chkAutoRotateOnLimit.checked = boot.settings.autoRotateOnLimit !== false;
   selAutoRotateStrategy.value = boot.settings.autoRotateStrategy || "warp";
   chkProxyEnabled.checked = Boolean(boot.settings.proxyEnabled);
   selRotationMode.value = boot.settings.rotationMode || "round-robin";
   inpAutoRotate.value = boot.settings.autoRotateSeconds || 0;
   txtProxies.value = boot.settings.proxiesRaw || "";
-  inpPort.value = boot.settings.port || 28900;
-  inpCliPath.value = boot.settings.cliPathOverride || "";
-  txtOpenCodeConfig.value = boot.opencodeConfigText || "";
   txtAgentsMd.value = boot.agentsMdText || "";
   syncAgentsToggleUi(Boolean(boot.settings.agentsEnabled));
-  profileDirLabel.textContent = boot.configDir;
 
-  for (const line of boot.logs || []) {
-    allLogs.push(line);
-  }
   if (boot.bgVideoUrl) {
     bgVideo.src = boot.bgVideoUrl;
   }
@@ -477,7 +434,7 @@ document.getElementById("btnPickVideoFile").addEventListener("click", async () =
 });
 
 function persistAudioSettings() {
-  btnMuteToggle.textContent = bgVideo.muted || bgVideo.volume === 0 ? "Muted" : `Vol ${Math.round(bgVideo.volume * 100)}%`;
+  btnMuteToggle.textContent = bgVideo.muted || bgVideo.volume === 0 ? "Mute" : `${Math.round(bgVideo.volume * 100)}%`;
   void window.studioApi.saveSettings({
     videoVolume: bgVideo.volume,
     videoMuted: bgVideo.muted,
