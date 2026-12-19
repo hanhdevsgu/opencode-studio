@@ -317,7 +317,8 @@ rngVideoSeek.addEventListener("change", () => {
   isSeeking = false;
 });
 
-btnVideoPlayPause.addEventListener("click", () => {
+function toggleMediaPlayPause() {
+  if (!videoEnabledState || activeMediaMode === "none") return;
   const { paused } = getActiveMediaTimes();
   if (activeMediaMode === "youtube" && ytPlayer && ytReady) {
     if (paused) ytPlayer.playVideo();
@@ -325,13 +326,36 @@ btnVideoPlayPause.addEventListener("click", () => {
   } else if (activeMediaMode === "local") {
     if (paused) {
       bgVideo.play().catch(() => {});
-      if (hasSeparateAudio) bgAudio.play().catch(() => {});
+      if (hasSeparateAudio && bgAudio.src) bgAudio.play().catch(() => {});
     } else {
       bgVideo.pause();
       if (hasSeparateAudio) bgAudio.pause();
     }
   }
+}
+
+webview.addEventListener("dom-ready", () => {
+  webview
+    .executeJavaScript(`
+      if (!window.__studioClickBound) {
+        window.__studioClickBound = true;
+        document.addEventListener("click", (ev) => {
+          if (ev.button !== 0) return;
+          if (ev.target && ev.target.closest && ev.target.closest("button, a, input, textarea, select, [role='button'], [contenteditable]")) return;
+          console.debug("__STUDIO_TOGGLE_MEDIA__");
+        }, true);
+      }
+    `)
+    .catch(() => {});
 });
+
+webview.addEventListener("console-message", (ev) => {
+  if (ev.message === "__STUDIO_TOGGLE_MEDIA__") {
+    toggleMediaPlayPause();
+  }
+});
+
+btnVideoPlayPause.addEventListener("click", toggleMediaPlayPause);
 
 btnVideoReplay.addEventListener("click", () => {
   if (activeMediaMode === "youtube" && ytPlayer && ytReady) {
