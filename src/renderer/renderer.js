@@ -259,7 +259,7 @@ window.studioApi.onAutoRotated(() => {
     pendingResumeTime = Math.max(0, Number(boot.settings.videoTime) || 0);
     bgVideo.src = boot.bgVideoUrl;
   }
-  const vOpacity = Math.min(0.65, Math.max(0.08, Number(boot.settings.videoOpacity ?? 0.28)));
+  const vOpacity = Math.min(1, Math.max(0.05, Number(boot.settings.videoOpacity ?? 0.28)));
   document.documentElement.style.setProperty("--video-opacity", String(vOpacity));
   rngVideoOpacity.value = Math.round(vOpacity * 100);
   lblVideoOpacity.textContent = `${rngVideoOpacity.value}%`;
@@ -296,7 +296,7 @@ chkVideoQuick.addEventListener("change", () => applyVideoEnabledState(chkVideoQu
 chkVideoEnabled.addEventListener("change", () => applyVideoEnabledState(chkVideoEnabled.checked, true));
 
 rngVideoOpacity.addEventListener("input", () => {
-  const pct = Math.min(65, Math.max(8, Number(rngVideoOpacity.value)));
+  const pct = Math.min(100, Math.max(5, Number(rngVideoOpacity.value)));
   const op = pct / 100;
   lblVideoOpacity.textContent = `${pct}%`;
   document.documentElement.style.setProperty("--video-opacity", String(op));

@@ -380,11 +380,7 @@ ipcMain.handle("studio:downloadYoutubeVideo", async (_ev, rawUrl) => {
 
   const mediaDir = path.join(PROFILE_ROOT, "media");
   fs.mkdirSync(mediaDir, { recursive: true });
-  const tempTarget = path.join(mediaDir, "bg-video-next.mp4");
-  const finalTarget = path.join(mediaDir, "bg-video.mp4");
-  if (fs.existsSync(tempTarget)) {
-    fs.unlinkSync(tempTarget);
-  }
+  const finalTarget = path.join(mediaDir, `bg-video-${Date.now()}.mp4`);
 
   const emitProgress = (msg) => {
     if (mainWindow && !mainWindow.isDestroyed()) {
@@ -405,7 +401,7 @@ ipcMain.handle("studio:downloadYoutubeVideo", async (_ev, rawUrl) => {
       "--merge-output-format",
       "mp4",
       "-o",
-      tempTarget,
+      finalTarget,
       url,
     ];
     const child = spawn("yt-dlp", args, { windowsHide: true });
@@ -429,7 +425,7 @@ ipcMain.handle("studio:downloadYoutubeVideo", async (_ev, rawUrl) => {
 
     child.on("error", (err) => reject(err));
     child.on("exit", (code) => {
-      if (code === 0 && fs.existsSync(tempTarget)) {
+      if (code === 0 && fs.existsSync(finalTarget)) {
         resolve();
       } else {
         reject(new Error(`yt-dlp exited with code ${code}`));
@@ -437,19 +433,24 @@ ipcMain.handle("studio:downloadYoutubeVideo", async (_ev, rawUrl) => {
     });
   });
 
-  if (fs.existsSync(finalTarget)) {
-    fs.unlinkSync(finalTarget);
-  }
-  fs.renameSync(tempTarget, finalTarget);
   settings = writeStudioSettings({
     ...settings,
-    videoPathOverride: "",
+    videoPathOverride: finalTarget,
     videoEnabled: true,
+    videoTime: 0,
     lastYoutubeUrl: url,
   });
+
+  for (const name of fs.readdirSync(mediaDir)) {
+    const full = path.join(mediaDir, name);
+    if (full !== finalTarget && name.startsWith("bg-video")) {
+      try { fs.unlinkSync(full); } catch {}
+    }
+  }
+
   emitProgress("Tải xong! Đang chuyển sang video mới...");
   return {
-    bgVideoUrl: `${pathToFileURL(finalTarget).toString()}?t=${Date.now()}`,
+    bgVideoUrl: pathToFileURL(finalTarget).toString(),
   };
 });
 
