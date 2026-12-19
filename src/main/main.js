@@ -58,7 +58,7 @@ const warpTunnel = new WarpTunnelManager({
 let activeBuiltInWarpUrl = "";
 
 function pushLog(line) {
-  if (settings.autoRotateOnLimit && isRateLimitLogLine(line) && rateLimitGuard.canTrigger()) {
+  if (isRateLimitLogLine(line) && rateLimitGuard.canTrigger()) {
     void handleAutoRotateOnLimit(line);
   }
 }

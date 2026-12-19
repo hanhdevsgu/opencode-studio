@@ -52,21 +52,10 @@
 
       <div class="pill-sep"></div>
 
-      <button id="btnOpenIpModal" class="pill-btn ip-pill" title="Cài Đặt WARP / Proxy (IP được ẩn)">
-        <span class="ip-dot"></span>
-        <span id="pillIpText">WARP</span>
+      <button id="btnOpenAgentsModal" class="pill-btn" title="Dán / Nạp file Auto JB (lưu thành AGENTS.md)">
+        Auto JB
       </button>
-
-      <button id="btnQuickRotate" class="pill-btn accent" title="Xoay IP Ngay (WARP / Proxy)">
-        Rotate
-      </button>
-
-      <div class="pill-sep"></div>
-
-      <button id="btnOpenAgentsModal" class="pill-btn" title="Paste / Sửa AGENTS.md">
-        AGENTS
-      </button>
-      <label class="switch" title="Bật / Tắt Global AGENTS.md">
+      <label class="switch" title="Bật / Tắt Auto JB (AGENTS.md)">
         <input type="checkbox" id="chkAgentsQuick" />
         <span class="slider"></span>
       </label>
@@ -97,7 +86,7 @@
             <span>Link YouTube</span>
             <div class="input-with-btn">
               <input type="text" id="inpYoutubeUrl" placeholder="https://www.youtube.com/watch?v=..." />
-              <button id="btnDownloadYoutube" class="btn btn-primary">Tải &amp; Đổi</button>
+              <button id="btnDownloadYoutube" class="btn btn-primary nowrap-btn">Tải &amp; Đổi</button>
             </div>
           </label>
 
@@ -122,19 +111,19 @@
         </div>
 
         <footer class="modal-footer">
-          <button id="btnPickVideoFile" class="btn btn-ghost">Chọn Video Local (.mp4)...</button>
+          <button id="btnPickVideoFile" class="btn btn-ghost">Chọn video (.mp4)</button>
           <button class="btn btn-ghost modal-close" data-close="modalVideo">Xong</button>
         </footer>
       </div>
     </div>
 
-    <!-- Modal: Simple, Clean AGENTS.md Paste Box -->
+    <!-- Modal: Auto JB (AGENTS.md) -->
     <div id="modalAgents" class="modal-backdrop hidden">
       <div class="modal glass">
         <header class="modal-header">
           <div class="modal-title-wrap">
-            <h2>AGENTS.md</h2>
-            <p class="muted">Paste nội dung hoặc nạp file .md / .txt — bật tắt bằng nút gạt.</p>
+            <h2>Auto JB (AGENTS.md)</h2>
+            <p class="muted">Dán nội dung hoặc chọn file — tự động lưu thành AGENTS.md.</p>
           </div>
           <div class="header-actions">
             <label class="switch-row">
@@ -154,99 +143,17 @@
             class="agents-editor"
             rows="18"
             spellcheck="false"
-            placeholder="Paste nội dung AGENTS.md vào đây (tắt nút gạt vẫn giữ nguyên nội dung nháp)..."
+            placeholder="Dán nội dung Auto JB vào đây (tắt nút gạt vẫn giữ nguyên nội dung nháp)..."
           ></textarea>
         </div>
 
         <footer class="modal-footer">
           <div class="header-actions">
-            <button id="btnLoadAgentsFile" class="btn btn-ghost">Chọn File...</button>
+            <button id="btnLoadAgentsFile" class="btn btn-ghost">Chọn file (.md)...</button>
             <button id="btnClearAgents" class="btn btn-ghost">Xóa Trắng</button>
             <span id="agentsSaveMsg" class="muted"></span>
           </div>
-          <button id="btnSaveAgentsAll" class="btn btn-primary">Lưu &amp; Áp Dụng</button>
-        </footer>
-      </div>
-    </div>
-
-    <!-- Modal: Integrated WARP / Proxy IP Rotator -->
-    <div id="modalIp" class="modal-backdrop hidden">
-      <div class="modal glass">
-        <header class="modal-header">
-          <div>
-            <h2>WARP &amp; IP Rotator</h2>
-            <p id="publicIpText" class="muted">Public IP: Checking...</p>
-          </div>
-          <div class="header-actions">
-            <button id="btnCheckIp" class="btn btn-ghost">Check IP</button>
-            <button class="btn btn-ghost modal-close" data-close="modalIp">Đóng</button>
-          </div>
-        </header>
-
-        <div class="modal-body">
-          <label class="toggle-row">
-            <input type="checkbox" id="chkAutoRotateOnLimit" />
-            <span>Tự động xoay IP khi hết hạn mức (429 / 403 / FreeTierError)</span>
-          </label>
-
-          <div class="field-row">
-            <label class="field">
-              <span>Chiến lược xoay IP</span>
-              <select id="selAutoRotateStrategy">
-                <option value="warp">Cloudflare WARP (Tự ngắt &amp; kết nối lại)</option>
-                <option value="proxy">Proxy Pool (HTTP / SOCKS5)</option>
-                <option value="proxy-then-warp">Ưu tiên Proxy Pool, hết thì dùng WARP</option>
-              </select>
-            </label>
-            <label class="field">
-              <span>Tự xoay định kỳ (giây, 0 = tắt)</span>
-              <input type="number" id="inpAutoRotate" min="0" step="10" value="0" />
-            </label>
-          </div>
-
-          <div class="warp-box">
-            <div>
-              <div class="status-label">Cloudflare WARP CLI</div>
-              <div id="warpStatusText" class="muted">Bấm Status để kiểm tra</div>
-            </div>
-            <div class="header-actions">
-              <button id="btnWarpStatus" class="btn btn-ghost">Status</button>
-              <button id="btnWarpRotate" class="btn btn-accent">Xoay WARP Ngay</button>
-            </div>
-          </div>
-
-          <label class="toggle-row">
-            <input type="checkbox" id="chkProxyEnabled" />
-            <span>Bật định tuyến qua Proxy HTTP / SOCKS5</span>
-          </label>
-
-          <div class="field-row">
-            <label class="field">
-              <span>Kiểu xoay Proxy</span>
-              <select id="selRotationMode">
-                <option value="round-robin">Tuần tự (Round-Robin)</option>
-                <option value="random">Ngẫu nhiên (Random)</option>
-              </select>
-            </label>
-            <div class="field" style="justify-content: flex-end;">
-              <button id="btnProbeProxies" class="btn btn-ghost">Ping Proxies</button>
-            </div>
-          </div>
-
-          <label class="field">
-            <span>Danh sách Proxy (mỗi dòng 1 proxy: http://, socks5://, user:pass@host:port)</span>
-            <textarea id="txtProxies" rows="5" placeholder="http://127.0.0.1:8080&#10;socks5://127.0.0.1:1080"></textarea>
-          </label>
-
-          <div id="probeResults" class="probe-list"></div>
-        </div>
-
-        <footer class="modal-footer">
-          <span id="rotatorSaveMsg" class="muted"></span>
-          <div class="header-actions">
-            <button id="btnRotateNowModal" class="btn btn-accent">Xoay IP Ngay</button>
-            <button id="btnSaveRotator" class="btn btn-primary">Lưu &amp; Áp Dụng</button>
-          </div>
+          <button id="btnSaveAgentsAll" class="btn btn-primary">Lưu .md &amp; Áp Dụng</button>
         </footer>
       </div>
     </div>

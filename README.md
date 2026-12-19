@@ -55,7 +55,7 @@ npm start
 ```
 
 ### Thanh điều khiển nhanh (góc trên bên phải)
-- **Biểu tượng YouTube + nút gạt:** Dán link YouTube để đổi video nền, tua video, chỉnh độ rõ, hoặc gạt **OFF** để tắt hẳn video nền.
+- **Biểu tượng YouTube + nút gạt:** Dán link YouTube hoặc bấm **Chọn video (.mp4)** để đổi video nền, tua video, chỉnh độ rõ, hoặc gạt **OFF** để tắt hẳn video nền.
 - **Nút âm lượng + thanh trượt:** Bật/tắt tiếng hoặc chỉnh âm lượng video nền.
-- **Nút `WARP` + `Rotate`:** Xem/chỉnh chế độ xoay IP hoặc bấm **Rotate** để đổi IP ngay lập tức.
-- **Nút `AGENTS` + nút gạt:** Dán/nạp file `AGENTS.md` riêng cho app và bật/tắt bằng một cú gạt.
+- **Nút `Auto JB` + nút gạt:** Dán nội dung hoặc chọn file (tất cả tự động lưu thành `AGENTS.md` riêng cho app) và bật/tắt bằng một cú gạt.
+- *(Tự động xoay IP WARP 1.1.1.1 luôn chạy ngầm 100% khi hết quota, không cần thao tác tay.)*

@@ -1,7 +1,3 @@
-const hudPill = document.getElementById("hudPill");
-const pillIpText = document.getElementById("pillIpText");
-const publicIpText = document.getElementById("publicIpText");
-
 const webview = document.getElementById("opencodeWebview");
 const bgVideo = document.getElementById("bgVideo");
 const btnMuteToggle = document.getElementById("btnMuteToggle");
@@ -20,16 +16,6 @@ const videoProgressText = document.getElementById("videoProgressText");
 const webviewPlaceholder = document.getElementById("webviewPlaceholder");
 const placeholderText = document.getElementById("placeholderText");
 
-const chkAutoRotateOnLimit = document.getElementById("chkAutoRotateOnLimit");
-const selAutoRotateStrategy = document.getElementById("selAutoRotateStrategy");
-const chkProxyEnabled = document.getElementById("chkProxyEnabled");
-const selRotationMode = document.getElementById("selRotationMode");
-const inpAutoRotate = document.getElementById("inpAutoRotate");
-const txtProxies = document.getElementById("txtProxies");
-const rotatorSaveMsg = document.getElementById("rotatorSaveMsg");
-const warpStatusText = document.getElementById("warpStatusText");
-const probeResults = document.getElementById("probeResults");
-
 const txtAgentsMd = document.getElementById("txtAgentsMd");
 const agentsSaveMsg = document.getElementById("agentsSaveMsg");
 const chkAgentsEnabled = document.getElementById("chkAgentsEnabled");
@@ -41,8 +27,6 @@ let loadedWebviewUrl = "";
 let wallpaperDataUrl = "";
 let hasBgVideo = false;
 let isSeeking = false;
-let currentPort = 28900;
-let currentCliPath = "";
 
 async function getWallpaperDataUrl() {
   if (wallpaperDataUrl) return wallpaperDataUrl;
@@ -93,7 +77,6 @@ function closeModal(id) {
 }
 
 document.getElementById("btnOpenVideoModal").addEventListener("click", () => openModal("modalVideo"));
-document.getElementById("btnOpenIpModal").addEventListener("click", () => openModal("modalIp"));
 document.getElementById("btnOpenAgentsModal").addEventListener("click", () => openModal("modalAgents"));
 
 for (const btn of document.querySelectorAll(".modal-close")) {
@@ -188,36 +171,10 @@ function renderServerStatus(st) {
   }
 }
 
-function renderIpBadge(res) {
-  pillIpText.textContent = chkProxyEnabled.checked ? "Proxy" : "WARP";
-  if (res && res.ok && res.ip) {
-    publicIpText.textContent = `Public IP: ${res.ip}`;
-  } else if (res && res.error) {
-    publicIpText.textContent = `IP check failed: ${res.error}`;
-  }
-}
-
 function syncAgentsToggleUi(enabled) {
   chkAgentsEnabled.checked = Boolean(enabled);
   chkAgentsQuick.checked = Boolean(enabled);
   agentsToggleLabel.textContent = enabled ? "ON" : "OFF";
-}
-
-async function saveRotatorSettings() {
-  const res = await window.studioApi.saveSettings({
-    autoRotateOnLimit: chkAutoRotateOnLimit.checked,
-    autoRotateStrategy: selAutoRotateStrategy.value,
-    proxyEnabled: chkProxyEnabled.checked,
-    rotationMode: selRotationMode.value,
-    autoRotateSeconds: Number(inpAutoRotate.value) || 0,
-    proxiesRaw: txtProxies.value,
-    port: currentPort,
-    cliPathOverride: currentCliPath,
-  });
-  rotatorSaveMsg.textContent = res.invalidProxies.length
-    ? `Đã lưu (bỏ qua ${res.invalidProxies.length} proxy lỗi)`
-    : "Đã lưu";
-  return res;
 }
 
 async function applyAgentsToggle(enabled, restart = true) {
@@ -227,84 +184,15 @@ async function applyAgentsToggle(enabled, restart = true) {
     enabled,
   });
   agentsSaveMsg.textContent = res.active
-    ? "AGENTS.md đang BẬT"
+    ? "Auto JB đang BẬT (AGENTS.md)"
     : enabled
       ? "Đang BẬT (ô trống)"
-      : "AGENTS.md đang TẮT (giữ nháp)";
+      : "Auto JB đang TẮT (giữ nháp)";
   if (restart) {
     loadedWebviewUrl = "";
     await window.studioApi.restartServer();
   }
 }
-
-async function triggerManualRotate() {
-  hudPill.classList.add("rotating");
-  pillIpText.textContent = "...";
-  try {
-    loadedWebviewUrl = "";
-    await window.studioApi.rotateProxy();
-  } finally {
-    hudPill.classList.remove("rotating");
-    pillIpText.textContent = chkProxyEnabled.checked ? "Proxy" : "WARP";
-  }
-}
-
-document.getElementById("btnQuickRotate").addEventListener("click", triggerManualRotate);
-
-document.getElementById("btnRotateNowModal").addEventListener("click", async () => {
-  await saveRotatorSettings();
-  await triggerManualRotate();
-});
-
-document.getElementById("btnSaveRotator").addEventListener("click", async () => {
-  await saveRotatorSettings();
-  loadedWebviewUrl = "";
-  await window.studioApi.restartServer();
-});
-
-document.getElementById("btnCheckIp").addEventListener("click", async () => {
-  publicIpText.textContent = "Public IP: Checking...";
-  const res = await window.studioApi.checkPublicIp();
-  renderIpBadge(res);
-});
-
-document.getElementById("btnProbeProxies").addEventListener("click", async () => {
-  await saveRotatorSettings();
-  probeResults.innerHTML = `<div class="muted">Đang kiểm tra độ trễ TCP...</div>`;
-  const list = await window.studioApi.probeProxies();
-  if (!list.length) {
-    probeResults.innerHTML = `<div class="muted">Chưa có proxy hợp lệ nào.</div>`;
-    return;
-  }
-  probeResults.innerHTML = list
-    .map(
-      (item) => `
-      <div class="probe-item">
-        <span>${item.proxy}</span>
-        <span class="${item.ok ? "ok-text" : "err-text"}">${
-          item.ok ? `${item.latencyMs} ms` : item.error
-        }</span>
-      </div>`
-    )
-    .join("");
-});
-
-document.getElementById("btnWarpStatus").addEventListener("click", async () => {
-  warpStatusText.textContent = "Đang kiểm tra...";
-  const res = await window.studioApi.getWarpStatus();
-  warpStatusText.textContent = res.output;
-});
-
-document.getElementById("btnWarpRotate").addEventListener("click", async () => {
-  hudPill.classList.add("rotating");
-  warpStatusText.textContent = "Đang xoay WARP...";
-  try {
-    const res = await window.studioApi.rotateWarp();
-    warpStatusText.textContent = res.output;
-  } finally {
-    hudPill.classList.remove("rotating");
-  }
-});
 
 chkAgentsQuick.addEventListener("change", () => {
   void applyAgentsToggle(chkAgentsQuick.checked, true);
@@ -319,7 +207,7 @@ document.getElementById("btnLoadAgentsFile").addEventListener("click", async () 
   if (picked) {
     txtAgentsMd.value = picked.content;
     syncAgentsToggleUi(true);
-    agentsSaveMsg.textContent = `Đã nạp: ${picked.filePath}`;
+    agentsSaveMsg.textContent = `Đã nạp vào AGENTS.md: ${picked.filePath}`;
   }
 });
 
@@ -334,21 +222,12 @@ document.getElementById("btnSaveAgentsAll").addEventListener("click", async () =
 });
 
 window.studioApi.onServerStatus(renderServerStatus);
-window.studioApi.onIpUpdated(renderIpBadge);
 window.studioApi.onAutoRotated(() => {
   loadedWebviewUrl = "";
 });
 
 (async () => {
   const boot = await window.studioApi.getBootstrap();
-  currentPort = boot.settings.port || 28900;
-  currentCliPath = boot.settings.cliPathOverride || "";
-  chkAutoRotateOnLimit.checked = boot.settings.autoRotateOnLimit !== false;
-  selAutoRotateStrategy.value = boot.settings.autoRotateStrategy || "warp";
-  chkProxyEnabled.checked = Boolean(boot.settings.proxyEnabled);
-  selRotationMode.value = boot.settings.rotationMode || "round-robin";
-  inpAutoRotate.value = boot.settings.autoRotateSeconds || 0;
-  txtProxies.value = boot.settings.proxiesRaw || "";
   txtAgentsMd.value = boot.agentsMdText || "";
   syncAgentsToggleUi(Boolean(boot.settings.agentsEnabled));
 
@@ -368,7 +247,6 @@ window.studioApi.onAutoRotated(() => {
   applyVideoEnabledState(boot.settings.videoEnabled !== false && Boolean(boot.bgVideoUrl), false);
 
   renderServerStatus(boot.serverStatus);
-  renderIpBadge(null);
 })();
 
 function applyVideoEnabledState(enabled, persist = true) {
