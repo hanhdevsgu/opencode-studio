@@ -18,6 +18,7 @@ const {
   AutoRotateGuard,
   ProxyRotator,
   checkPublicIp,
+  getWarpProxyUrl,
   getWarpStatus,
   isRateLimitLogLine,
   maskProxyUrl,
@@ -61,7 +62,8 @@ const rateLimitGuard = new AutoRotateGuard(6000);
 const ipTokenTracker = new IpTokenTracker();
 const warpTunnel = new WarpTunnelManager({
   profileRoot: PROFILE_ROOT,
-  socksPort: 40000,
+  socksPort: 41890,
+  httpPort: 41891,
   onLog: (line) => pushLog(line),
 });
 
@@ -85,7 +87,15 @@ async function performRotationByStrategy() {
   }
 
   if (strategy === "warp" || (strategy === "proxy-then-warp" && (!settings.proxyEnabled || rotator.proxies.length === 0))) {
-    if (warpTunnel.isAvailable()) {
+    const cliRes = await rotateWarp();
+    if (cliRes.installed && cliRes.ok) {
+      activeBuiltInWarpUrl = cliRes.proxyUrl || "";
+      const snap = ipTokenTracker.onIpRotated();
+      if (mainWindow && !mainWindow.isDestroyed()) {
+        mainWindow.webContents.send("studio:tokenStats", snap);
+      }
+      details.push(`warp-cli -> ${activeBuiltInWarpUrl || "reconnected"}`);
+    } else if (warpTunnel.isAvailable()) {
       const res = await warpTunnel.rotate();
       if (res.ok) {
         activeBuiltInWarpUrl = res.httpUrl;
@@ -98,14 +108,7 @@ async function performRotationByStrategy() {
         details.push(`warp-1.1.1.1 failed (${res.reason})`);
       }
     } else {
-      const res = await rotateWarp();
-      if (res.ok) {
-        const snap = ipTokenTracker.onIpRotated();
-        if (mainWindow && !mainWindow.isDestroyed()) {
-          mainWindow.webContents.send("studio:tokenStats", snap);
-        }
-      }
-      details.push(`warp-cli -> ${res.ok ? "reconnected" : res.output}`);
+      details.push(`warp-cli -> ${cliRes.output}`);
     }
   }
 
@@ -630,9 +633,18 @@ app.whenReady().then(async () => {
   );
 
   const serverBootPromise = (async () => {
-    const existingWarp = await warpTunnel.restoreIfRunning();
-    if (existingWarp && existingWarp.ok) {
-      activeBuiltInWarpUrl = existingWarp.httpUrl;
+    const warpStatus = await getWarpStatus();
+    if (warpStatus.ok && /Status update:\s*Connected/i.test(warpStatus.output)) {
+      const warpProxyUrl = await getWarpProxyUrl();
+      if (warpProxyUrl) {
+        activeBuiltInWarpUrl = warpProxyUrl;
+      }
+    }
+    if (!activeBuiltInWarpUrl) {
+      const existingWarp = await warpTunnel.restoreIfRunning();
+      if (existingWarp && existingWarp.ok) {
+        activeBuiltInWarpUrl = existingWarp.httpUrl;
+      }
     }
     return serverManager.start({
       port: settings.port,

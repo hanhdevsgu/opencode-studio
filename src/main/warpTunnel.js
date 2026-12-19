@@ -133,9 +133,42 @@ function killPid(pid) {
   return Promise.resolve();
 }
 
+function isPortFree(host, port) {
+  return new Promise((resolve) => {
+    const srv = net.createServer();
+    srv.once("error", () => resolve(false));
+    srv.once("listening", () => {
+      srv.close(() => resolve(true));
+    });
+    srv.listen(port, host);
+  });
+}
+
+async function pickFreePortPair(basePort = 41890) {
+  for (let offset = 0; offset < 20; offset += 2) {
+    const p1 = basePort + offset;
+    const p2 = p1 + 1;
+    const [ok1, ok2] = await Promise.all([isPortFree("127.0.0.1", p1), isPortFree("127.0.0.1", p2)]);
+    if (ok1 && ok2) return { socksPort: p1, httpPort: p2 };
+  }
+  return { socksPort: basePort, httpPort: basePort + 1 };
+}
+
+function isPidAlive(pid) {
+  const num = Number(pid);
+  if (!Number.isInteger(num) || num <= 0) return false;
+  try {
+    process.kill(num, 0);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 class WarpTunnelManager {
-  constructor({ profileRoot, socksPort = 40000, httpPort = socksPort + 1, onLog }) {
+  constructor({ profileRoot, socksPort = 41890, httpPort = socksPort + 1, onLog }) {
     this.profileRoot = profileRoot;
+    this.baseSocksPort = socksPort;
     this.socksPort = socksPort;
     this.httpPort = httpPort;
     this.onLog = onLog || (() => {});
@@ -159,20 +192,25 @@ class WarpTunnelManager {
   }
 
   async restoreIfRunning() {
-    const open = await waitForTcp("127.0.0.1", this.httpPort, 180);
-    if (!open) return null;
     try {
       const meta = JSON.parse(fs.readFileSync(this.metaPath, "utf8"));
-      if (meta && meta.pid) this.warmPid = Number(meta.pid) || null;
+      if (!meta || !isPidAlive(meta.pid)) return null;
+      const hp = Number(meta.httpPort) || this.httpPort;
+      const sp = Number(meta.socksPort) || this.socksPort;
+      const open = await waitForTcp("127.0.0.1", hp, 180);
+      if (!open) return null;
+      this.warmPid = Number(meta.pid);
+      this.httpPort = hp;
+      this.socksPort = sp;
+      return {
+        ok: true,
+        httpUrl: this.getHttpUrl(),
+        socksUrl: this.getSocksUrl(),
+        reason: null,
+      };
     } catch {
-      // ignore
+      return null;
     }
-    return {
-      ok: true,
-      httpUrl: this.getHttpUrl(),
-      socksUrl: this.getSocksUrl(),
-      reason: null,
-    };
   }
 
   async ensureStarted(forceRotate = false) {
@@ -180,6 +218,11 @@ class WarpTunnelManager {
     if (!binPath) {
       return { ok: false, httpUrl: null, socksUrl: null, reason: "wireproxy.exe not found" };
     }
+
+    await this.stop();
+    const pair = await pickFreePortPair(this.baseSocksPort);
+    this.socksPort = pair.socksPort;
+    this.httpPort = pair.httpPort;
 
     fs.mkdirSync(this.warpDir, { recursive: true });
     let needsRegister = forceRotate || !fs.existsSync(this.confPath);
@@ -197,9 +240,14 @@ class WarpTunnelManager {
       const profile = await registerWarpDevice();
       fs.writeFileSync(this.confPath, buildWireproxyConfig(profile, this.socksPort, this.httpPort), "utf8");
       this.onLog(`[warp-1.1.1.1] registered (${profile.endpoint})`);
+    } else {
+      const updatedConf = fs
+        .readFileSync(this.confPath, "utf8")
+        .replace(/(\[Socks5\]\s*BindAddress\s*=\s*127\.0\.0\.1:)\d+/, `$1${this.socksPort}`)
+        .replace(/(\[http\]\s*BindAddress\s*=\s*127\.0\.0\.1:)\d+/, `$1${this.httpPort}`);
+      fs.writeFileSync(this.confPath, updatedConf, "utf8");
     }
 
-    await this.stop();
     this.child = spawn(binPath, ["-c", this.confPath], {
       detached: true,
       windowsHide: true,

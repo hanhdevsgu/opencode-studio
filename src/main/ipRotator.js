@@ -187,7 +187,7 @@ class ProxyRotator {
 
 function runWarpCli(args, timeoutMs = 8000) {
   return new Promise((resolve) => {
-    execFile("warp-cli", args, { timeout: timeoutMs }, (err, stdout, stderr) => {
+    execFile("warp-cli", args, { timeout: timeoutMs, windowsHide: true }, (err, stdout, stderr) => {
       if (err) {
         const missing = err.code === "ENOENT";
         resolve({
@@ -210,16 +210,31 @@ async function getWarpStatus() {
   return runWarpCli(["status"]);
 }
 
+async function getWarpProxyUrl() {
+  const res = await runWarpCli(["settings"]);
+  if (!res.ok || !res.output) return null;
+  const match = res.output.match(/Mode:\s*WarpProxy on port\s*(\d+)/i);
+  if (!match) return null;
+  return `http://127.0.0.1:${match[1]}`;
+}
+
 async function rotateWarp() {
   const disc = await runWarpCli(["disconnect"]);
-  if (!disc.installed) return disc;
-  await new Promise((r) => setTimeout(r, 800));
+  if (!disc.installed) return { ...disc, proxyUrl: null };
+  await new Promise((r) => setTimeout(r, 600));
   const conn = await runWarpCli(["connect"]);
-  await new Promise((r) => setTimeout(r, 1500));
-  const st = await runWarpCli(["status"]);
+  let st = await runWarpCli(["status"]);
+  const deadline = Date.now() + 5000;
+  while (Date.now() < deadline && !/Status update:\s*Connected/i.test(st.output)) {
+    await new Promise((r) => setTimeout(r, 250));
+    st = await runWarpCli(["status"]);
+  }
+  const connected = conn.ok && /Status update:\s*Connected/i.test(st.output);
+  const proxyUrl = connected ? await getWarpProxyUrl() : null;
   return {
     installed: true,
-    ok: conn.ok && st.ok,
+    ok: connected,
+    proxyUrl,
     output: st.output || conn.output,
   };
 }
@@ -290,6 +305,7 @@ module.exports = {
   maskProxyUrl,
   probeProxyTcp,
   getWarpStatus,
+  getWarpProxyUrl,
   rotateWarp,
   checkPublicIp,
 };
