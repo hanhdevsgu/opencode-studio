@@ -456,6 +456,17 @@ ipcMain.handle("studio:pickVideoFile", async () => {
   };
 });
 
+ipcMain.handle("studio:pickProjectFolder", async () => {
+  const res = await dialog.showOpenDialog(mainWindow, {
+    title: "Open project",
+    properties: ["openDirectory"],
+  });
+  if (res.canceled || !res.filePaths.length) return null;
+  const folderPath = res.filePaths[0];
+  const encoded = Buffer.from(folderPath, "utf8").toString("base64url");
+  return { folderPath, encoded };
+});
+
 ipcMain.handle("studio:setYoutubeVideo", async (_ev, rawUrl) => {
   const url = String(rawUrl || "").trim();
   const videoId = extractYouTubeVideoId(url);

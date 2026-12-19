@@ -367,6 +367,8 @@ function toggleMediaPlayPause() {
   }
 }
 
+let pickingProjectFolder = false;
+
 webview.addEventListener("dom-ready", () => {
   webview
     .executeJavaScript(`
@@ -376,14 +378,46 @@ webview.addEventListener("dom-ready", () => {
           if (ev.target && ev.target.closest && ev.target.closest("button, a, input, textarea, select, [role='button'], [contenteditable]")) return;
           console.debug("__STUDIO_TOGGLE_MEDIA__");
         }, true);
+
+        const interceptWebDirPicker = () => {
+          const dialogs = document.querySelectorAll("[role='dialog'], [data-slot='dialog-content']");
+          for (const dlg of dialogs) {
+            if (dlg.dataset.studioHandled) continue;
+            const btns = Array.from(dlg.querySelectorAll("button"));
+            const selectBtn = btns.find((b) => b.textContent && b.textContent.trim() === "Select folder");
+            const cancelBtn = btns.find((b) => b.textContent && b.textContent.trim() === "Cancel");
+            if (selectBtn && cancelBtn && dlg.textContent && dlg.textContent.includes("Open project")) {
+              dlg.dataset.studioHandled = "1";
+              cancelBtn.click();
+              console.debug("__STUDIO_OPEN_PROJECT__");
+              break;
+            }
+          }
+        };
+        const obs = new MutationObserver(interceptWebDirPicker);
+        obs.observe(document.body, { childList: true, subtree: true });
       }
     `)
     .catch(() => {});
 });
 
-webview.addEventListener("console-message", (ev) => {
+webview.addEventListener("console-message", async (ev) => {
   if (ev.message === "__STUDIO_TOGGLE_MEDIA__") {
     toggleMediaPlayPause();
+    return;
+  }
+  if (ev.message === "__STUDIO_OPEN_PROJECT__" && !pickingProjectFolder) {
+    pickingProjectFolder = true;
+    try {
+      const picked = await window.studioApi.pickProjectFolder();
+      if (picked && picked.encoded) {
+        await webview.executeJavaScript(
+          `window.location.assign(${JSON.stringify(`/${picked.encoded}/session`)});`
+        );
+      }
+    } finally {
+      pickingProjectFolder = false;
+    }
   }
 });
 

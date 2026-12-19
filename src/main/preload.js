@@ -20,6 +20,7 @@ contextBridge.exposeInMainWorld("studioApi", {
   setYoutubeVideo: (url) => ipcRenderer.invoke("studio:setYoutubeVideo", url),
   refreshYoutubeStream: () => ipcRenderer.invoke("studio:refreshYoutubeStream"),
   pickVideoFile: () => ipcRenderer.invoke("studio:pickVideoFile"),
+  pickProjectFolder: () => ipcRenderer.invoke("studio:pickProjectFolder"),
   getTokenStats: () => ipcRenderer.invoke("studio:getTokenStats"),
   resetApp: () => ipcRenderer.invoke("studio:resetApp"),
   onServerStatus: (cb) => ipcRenderer.on("studio:serverStatus", (_ev, data) => cb(data)),
