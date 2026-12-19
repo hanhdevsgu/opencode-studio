@@ -187,7 +187,16 @@ async function performRotationByStrategy() {
 
       // 0. Priority Vietnamese rotating residential proxy (proxyxoay.shop / bestproxy.vn) if key is configured.
       if (settings.proxyXoayKey) {
-        const pxRes = await fetchProxyXoayUpstream(settings.proxyXoayKey);
+        let pxRes = await fetchProxyXoayUpstream(settings.proxyXoayKey);
+        const waitMatch = !pxRes.ok ? String(pxRes.reason || "").match(/Con\s+(\d+)\s*s/i) : null;
+        if (waitMatch && !appQuitting) {
+          const waitSec = Math.min(65, Math.max(1, Number(waitMatch[1]) + 1));
+          pushLog(`[proxyxoay] waiting ${waitSec}s cooldown for fresh VN residential IP...`);
+          await new Promise((r) => setTimeout(r, waitSec * 1000));
+          if (!appQuitting) {
+            pxRes = await fetchProxyXoayUpstream(settings.proxyXoayKey);
+          }
+        }
         if (pxRes.ok && (await probeHttpConnect(pxRes.url, "opencode.ai:443", 5000))) {
           lastProxyXoayUrl = pxRes.url;
           const isNewExit = !pxRes.exitIp || pxRes.exitIp !== lastProxyXoayExitIp || activeBuiltInWarpUrl !== pxRes.url;
