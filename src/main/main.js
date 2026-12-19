@@ -218,11 +218,6 @@ async function continueSessionAfterRotate(triggerLine) {
   if (!sessionId) return;
 
   try {
-    await fetch(`http://127.0.0.1:${port}/api/session/${encodeURIComponent(sessionId)}/interrupt`, {
-      method: "POST",
-      headers: { Authorization: auth },
-      signal: AbortSignal.timeout(3000),
-    }).catch(() => {});
     const pRes = await fetch(`http://127.0.0.1:${port}/api/session/${encodeURIComponent(sessionId)}/prompt`, {
       method: "POST",
       headers,
@@ -257,6 +252,10 @@ async function handleAutoRotateOnLimit(triggerLine) {
         forceRestart: true,
       });
     }
+    if (!usingRelay) {
+      await new Promise((r) => setTimeout(r, 400));
+    }
+    await continueSessionAfterRotate(triggerLine);
     const ipRes = await refreshAndBroadcastIp();
     if (ipRes.ok) pushLog(`[auto-rotate] current IP: ${ipRes.ip}`);
     if (mainWindow && !mainWindow.isDestroyed()) {
@@ -266,10 +265,6 @@ async function handleAutoRotateOnLimit(triggerLine) {
         at: new Date().toISOString(),
       });
     }
-    if (!usingRelay) {
-      await new Promise((r) => setTimeout(r, 400));
-    }
-    await continueSessionAfterRotate(triggerLine);
   } finally {
     rateLimitGuard.markEnd();
   }
