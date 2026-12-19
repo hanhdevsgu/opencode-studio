@@ -708,7 +708,7 @@ rngVolume.addEventListener("input", () => {
   currentMuted = Boolean(boot.settings.videoMuted);
   rngVolume.value = Math.round(currentVolume * 100);
 
-  const resumeSec = Math.max(0, Number(boot.settings.videoTime) || 0);
+  const resumeSec = 0;
   videoEnabledState = boot.settings.videoEnabled !== false;
 
   if (boot.bgVideoUrl) {

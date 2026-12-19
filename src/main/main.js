@@ -302,7 +302,7 @@ async function resolveAndSendStartupStream() {
       mainWindow.webContents.send("studio:streamReady", {
         videoId: settings.youtubeVideoId,
         streamUrls: cachedStartupStream,
-        resumeSec: Math.max(0, Number(settings.videoTime) || 0),
+        resumeSec: 0,
       });
     }
   }
