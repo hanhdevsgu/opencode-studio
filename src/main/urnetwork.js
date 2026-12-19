@@ -32,7 +32,7 @@ function buildUrnetworkProxyUrl(proxyConfigResult) {
 function selectUrnetworkLocations(locations, lastLocationId = "") {
   const list = Array.isArray(locations) ? locations : [];
   const eligible = list.filter(
-    (loc) => loc && loc.location_id && loc.stable !== false && Number(loc.provider_count) >= 15
+    (loc) => loc && loc.location_id && loc.stable !== false && Number(loc.provider_count) >= 5
   );
   const pool = eligible.length > 0
     ? eligible
@@ -413,7 +413,7 @@ class UrnetworkManager {
     }
   }
 
-  async rotate({ maxAttempts = 8, cliPath = "" } = {}) {
+  async rotate({ maxAttempts = 15, cliPath = "" } = {}) {
     try {
       const exhaustedJwts = new Set();
       let account = await this.pickAvailableAccount(exhaustedJwts);
@@ -487,12 +487,12 @@ class UrnetworkManager {
           continue;
         }
 
-        if (this.readState().accounts.length < 5) {
+        if (this.readState().accounts.length < 10) {
           void this.createGuestAccountViaProxy(proxyUrl);
         }
 
         if (cliPath) {
-          const quotaCheck = await probeOpencodeCliQuota(proxyUrl, cliPath, 8000);
+          const quotaCheck = await probeOpencodeCliQuota(proxyUrl, cliPath, 6000);
           if (!quotaCheck.ok) {
             lastReason = `${loc.name || loc.country_code} ${quotaCheck.reason}`;
             this.onLog(`[urnetwork] skipping ${loc.name || loc.country_code}: ${quotaCheck.reason}`);
@@ -643,6 +643,7 @@ class LocalProxyRelay {
     this.server.on("connect", (req, clientSocket, head) => {
       const target = String(req.url || "");
       this.trackSocket(clientSocket);
+      this.onLog(`[relay] CONNECT ${target} -> ${this.upstream ? `${this.upstream.host}:${this.upstream.port}` : "DIRECT"}`);
       if (this.upstream) {
         const headers = { Host: target };
         if (this.upstream.auth) headers["Proxy-Authorization"] = this.upstream.auth;

@@ -104,7 +104,7 @@ async function performRotationByStrategy() {
 
   if (strategy === "warp" || (strategy === "proxy-then-warp" && (!settings.proxyEnabled || rotator.proxies.length === 0))) {
     const cliPath = resolveOpenCodeCliPath(settings.cliPathOverride);
-    const urRes = await urnetwork.rotate({ maxAttempts: 12, cliPath });
+    const urRes = await urnetwork.rotate({ maxAttempts: 15, cliPath });
     if (urRes.ok) {
       activeBuiltInWarpUrl = urRes.httpUrl;
       localRelay.setUpstream(activeBuiltInWarpUrl);
