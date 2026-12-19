@@ -26,6 +26,7 @@ const DEFAULT_STUDIO_SETTINGS = {
   rotationMode: "round-robin",
   proxyEnabled: false,
   proxiesRaw: "",
+  proxyXoayKey: "",
   agentsEnabled: false,
   cliPathOverride: "",
   videoEnabled: false,

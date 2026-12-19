@@ -102,6 +102,43 @@ function pushLog(line) {
   }
 }
 
+function parseProxyXoayField(val, proto) {
+  const parts = String(val || "").split(":");
+  if (parts.length < 2 || !parts[0] || !parts[1]) return "";
+  const [ip, port, user, pass] = parts;
+  return user
+    ? `${proto}://${encodeURIComponent(user)}:${encodeURIComponent(pass || "")}@${ip}:${port}`
+    : `${proto}://${ip}:${port}`;
+}
+
+async function fetchProxyXoayUpstream(apiKey) {
+  const key = String(apiKey || "").trim();
+  if (!key) return { ok: false, reason: "no-key" };
+  try {
+    const res = await fetch(`https://proxyxoay.shop/api/get.php?key=${encodeURIComponent(key)}`, {
+      signal: AbortSignal.timeout(8000),
+    });
+    if (!res.ok) return { ok: false, reason: `http-${res.status}` };
+    const data = await res.json();
+    const httpUrl = parseProxyXoayField(data?.proxyhttp, "http");
+    const socksUrl = parseProxyXoayField(data?.proxysocks5, "socks5");
+    const chosen = httpUrl || socksUrl;
+    if (!chosen) {
+      return { ok: false, reason: data?.message || `status-${data?.status}` };
+    }
+    return {
+      ok: true,
+      url: chosen,
+      isp: data?.["Nha Mang"] || "",
+      location: data?.["Vi Tri"] || "",
+      exitIp: data?.ip || "",
+      message: data?.message || "",
+    };
+  } catch (err) {
+    return { ok: false, reason: err?.message || "fetch-failed" };
+  }
+}
+
 async function verifyAndAttachUpstream(url, label) {
   if (!url) return false;
   const gate = await verifyProxyForOpenCode(url, 5000);
@@ -145,6 +182,25 @@ async function performRotationByStrategy() {
     let round = 0;
     while (!appQuitting) {
       round += 1;
+
+      // 0. Priority Vietnamese rotating residential proxy (proxyxoay.shop / bestproxy.vn) if key is configured.
+      if (settings.proxyXoayKey) {
+        const pxRes = await fetchProxyXoayUpstream(settings.proxyXoayKey);
+        if (pxRes.ok && pxRes.url !== activeBuiltInWarpUrl && (await probeHttpConnect(pxRes.url, "opencode.ai:443", 5000))) {
+          await psiphon.stop();
+          activeBuiltInWarpUrl = pxRes.url;
+          localRelay.setUpstream(activeBuiltInWarpUrl);
+          const snap = ipTokenTracker.onIpRotated();
+          if (mainWindow && !mainWindow.isDestroyed()) {
+            mainWindow.webContents.send("studio:tokenStats", snap);
+          }
+          const lbl = `proxyxoay (${pxRes.isp || "vn"} ${pxRes.location || ""}) -> ${pxRes.exitIp || maskProxyUrl(pxRes.url)}`;
+          pushLog(`[auto-rotate] attached ${lbl}`);
+          details.push(lbl);
+          break;
+        }
+        if (!pxRes.ok) pushLog(`[proxyxoay] round ${round}: ${pxRes.reason}`);
+      }
 
       // 1. Fast path: pop a pre-verified non-429 public proxy if ready in background pool.
       if (publicProxyPool.cleanPool.length > 0) {
@@ -825,6 +881,14 @@ app.whenReady().then(async () => {
     activeBuiltInWarpUrl = "";
     activeRelayUrl = await localRelay.start(41898).catch(() => localRelay.start(0));
     localRelay.setUpstream("");
+    if (settings.proxyXoayKey) {
+      const initPx = await fetchProxyXoayUpstream(settings.proxyXoayKey);
+      if (initPx.ok && (await probeHttpConnect(initPx.url, "opencode.ai:443", 5000))) {
+        activeBuiltInWarpUrl = initPx.url;
+        localRelay.setUpstream(activeBuiltInWarpUrl);
+        pushLog(`[proxyxoay] startup attached (${initPx.isp || "vn"} ${initPx.location || ""}) -> ${initPx.exitIp || maskProxyUrl(initPx.url)}`);
+      }
+    }
     return serverManager.start({
       port: settings.port,
       cliPathOverride: settings.cliPathOverride,
