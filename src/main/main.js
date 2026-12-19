@@ -31,6 +31,7 @@ const {
   writeOpenCodeConfigText,
   writeStudioSettings,
 } = require("./profileManager");
+const { WarpTunnelManager } = require("./warpTunnel");
 
 let mainWindow = null;
 let autoRotateTimer = null;
@@ -45,6 +46,13 @@ rotator.setEnabled(settings.proxyEnabled);
 rotator.setMode(settings.rotationMode);
 
 const rateLimitGuard = new AutoRotateGuard(20000);
+const warpTunnel = new WarpTunnelManager({
+  profileRoot: PROFILE_ROOT,
+  socksPort: 40000,
+  onLog: (line) => pushLog(line),
+});
+
+let activeBuiltInWarpUrl = "";
 
 function pushLog(line) {
   logBuffer.push(line);
@@ -65,16 +73,46 @@ async function performRotationByStrategy() {
 
   if ((strategy === "proxy" || strategy === "proxy-then-warp") && settings.proxyEnabled && rotator.proxies.length > 0) {
     const next = rotator.rotate();
+    activeBuiltInWarpUrl = "";
     broadcastProxyState();
     details.push(`proxy -> ${maskProxyUrl(next)}`);
   }
 
   if (strategy === "warp" || (strategy === "proxy-then-warp" && (!settings.proxyEnabled || rotator.proxies.length === 0))) {
-    const res = await rotateWarp();
-    details.push(`warp -> ${res.ok ? "reconnected" : res.output}`);
+    if (warpTunnel.isAvailable()) {
+      const res = await warpTunnel.rotate();
+      if (res.ok) {
+        activeBuiltInWarpUrl = res.socksUrl;
+        details.push(`warp-1.1.1.1 -> ${res.socksUrl}`);
+      } else {
+        details.push(`warp-1.1.1.1 failed (${res.reason})`);
+      }
+    } else {
+      const res = await rotateWarp();
+      details.push(`warp-cli -> ${res.ok ? "reconnected" : res.output}`);
+    }
   }
 
   return details.join(" | ") || "no active rotation target";
+}
+
+function getEffectiveProxyRotator() {
+  if (settings.proxyEnabled && rotator.proxies.length > 0) {
+    return rotator;
+  }
+  if (activeBuiltInWarpUrl) {
+    return {
+      buildEnv(baseEnv = process.env) {
+        return {
+          ...baseEnv,
+          HTTP_PROXY: activeBuiltInWarpUrl,
+          HTTPS_PROXY: activeBuiltInWarpUrl,
+          ALL_PROXY: activeBuiltInWarpUrl,
+        };
+      },
+    };
+  }
+  return rotator;
 }
 
 async function handleAutoRotateOnLimit(triggerLine) {
@@ -86,7 +124,7 @@ async function handleAutoRotateOnLimit(triggerLine) {
     await serverManager.start({
       port: settings.port,
       cliPathOverride: settings.cliPathOverride,
-      proxyRotator: rotator,
+      proxyRotator: getEffectiveProxyRotator(),
     });
     const ipRes = await refreshAndBroadcastIp();
     if (ipRes.ok) pushLog(`[auto-rotate] current IP: ${ipRes.ip}`);
@@ -141,7 +179,7 @@ function configureAutoRotateTimer() {
         await serverManager.start({
           port: settings.port,
           cliPathOverride: settings.cliPathOverride,
-          proxyRotator: rotator,
+          proxyRotator: getEffectiveProxyRotator(),
         });
       } finally {
         rateLimitGuard.markEnd();
@@ -158,7 +196,7 @@ function createWindow() {
     minHeight: 720,
     backgroundColor: "#0b0d12",
     title: "OpenCode Studio",
-    icon: path.join(__dirname, "..", "renderer", "assets", "luffy-logo.png"),
+    icon: path.join(__dirname, "..", "renderer", "assets", "opencode-icon.png"),
     webPreferences: {
       preload: path.join(__dirname, "preload.js"),
       contextIsolation: true,
@@ -208,7 +246,7 @@ ipcMain.handle("studio:startServer", async () =>
   serverManager.start({
     port: settings.port,
     cliPathOverride: settings.cliPathOverride,
-    proxyRotator: rotator,
+    proxyRotator: getEffectiveProxyRotator(),
   })
 );
 
@@ -221,7 +259,7 @@ ipcMain.handle("studio:restartServer", async () =>
   serverManager.start({
     port: settings.port,
     cliPathOverride: settings.cliPathOverride,
-    proxyRotator: rotator,
+    proxyRotator: getEffectiveProxyRotator(),
   })
 );
 
@@ -251,7 +289,7 @@ ipcMain.handle("studio:rotateProxy", async () => {
   await serverManager.start({
     port: settings.port,
     cliPathOverride: settings.cliPathOverride,
-    proxyRotator: rotator,
+    proxyRotator: getEffectiveProxyRotator(),
   });
   const ipRes = await refreshAndBroadcastIp();
   if (ipRes.ok) pushLog(`[rotator] current IP: ${ipRes.ip}`);
@@ -424,7 +462,7 @@ app.whenReady().then(async () => {
   await serverManager.start({
     port: settings.port,
     cliPathOverride: settings.cliPathOverride,
-    proxyRotator: rotator,
+    proxyRotator: getEffectiveProxyRotator(),
   });
   void refreshAndBroadcastIp();
 });
@@ -434,9 +472,10 @@ app.on("before-quit", async (ev) => {
     clearInterval(autoRotateTimer);
     autoRotateTimer = null;
   }
-  if (serverManager.child) {
+  if (serverManager.child || warpTunnel.child) {
     ev.preventDefault();
     await serverManager.stop();
+    await warpTunnel.stop();
     app.quit();
   }
 });

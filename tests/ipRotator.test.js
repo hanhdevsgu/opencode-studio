@@ -7,6 +7,7 @@ const {
   parseProxyList,
   maskProxyUrl,
 } = require("../src/main/ipRotator");
+const { buildWireproxyConfig } = require("../src/main/warpTunnel");
 
 test("parseProxyList validates, normalizes, deduplicates, and separates invalid entries", () => {
   const input = [
@@ -78,4 +79,20 @@ test("AutoRotateGuard enforces cooldown and in-flight lock", () => {
   guard.markEnd();
   assert.equal(guard.canTrigger(15000), false);
   assert.equal(guard.canTrigger(20000), true);
+});
+
+test("buildWireproxyConfig formats valid isolated SOCKS5 WARP config", () => {
+  const conf = buildWireproxyConfig(
+    {
+      privateKey: "PRIV_KEY",
+      addressV4: "172.16.0.2",
+      addressV6: "2606:4700::2",
+      peerPublicKey: "PEER_PUB",
+      endpoint: "engage.cloudflareclient.com:2408",
+    },
+    40000
+  );
+  assert.match(conf, /PrivateKey = PRIV_KEY/);
+  assert.match(conf, /Address = 172\.16\.0\.2\/32, 2606:4700::2\/128/);
+  assert.match(conf, /BindAddress = 127\.0\.0\.1:40000/);
 });
