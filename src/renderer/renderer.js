@@ -116,7 +116,7 @@ function updateVideoTimeDisplay() {
   btnVideoPlayPause.textContent = paused ? "Phát tiếp" : "Tạm dừng";
 }
 
-function saveVideoPosition(force = false) {
+function saveVideoPosition(force = false, sync = false) {
   if (!videoEnabledState || activeMediaMode === "none" || pendingResumeTime > 0) return;
   const { cur } = getActiveMediaTimes();
   if (!Number.isFinite(cur) || cur <= 0) return;
@@ -124,7 +124,7 @@ function saveVideoPosition(force = false) {
   if (!force && now - lastSavedVideoTimeAt < 2000) return;
   lastSavedVideoTimeAt = now;
   const sec = Math.floor(cur);
-  if (force) {
+  if (sync) {
     window.studioApi.saveVideoTimeSync(sec);
   } else {
     void window.studioApi.saveSettings({ videoTime: sec });
@@ -202,7 +202,7 @@ bgVideo.addEventListener("ended", () => {
     if (hasSeparateAudio) bgAudio.play().catch(() => {});
   }
 });
-window.addEventListener("beforeunload", () => saveVideoPosition(true));
+window.addEventListener("beforeunload", () => saveVideoPosition(true, true));
 
 function ensureYouTubeApiLoaded(onLoaded) {
   if (window.YT && window.YT.Player) {
@@ -368,6 +368,7 @@ function toggleMediaPlayPause() {
 }
 
 let pickingProjectFolder = false;
+let pendingAutoRetryAfterRotate = false;
 
 webview.addEventListener("dom-ready", () => {
   webview
@@ -379,7 +380,23 @@ webview.addEventListener("dom-ready", () => {
           console.debug("__STUDIO_TOGGLE_MEDIA__");
         }, true);
 
+        let lastRateCheck = 0;
+        let lastRateEmit = 0;
+        const checkRateLimitUi = () => {
+          const now = Date.now();
+          if (now - lastRateCheck < 800) return;
+          lastRateCheck = now;
+          if (now - lastRateEmit < 8000) return;
+          const txt = (document.body && document.body.innerText) ? document.body.innerText : "";
+          if (!txt) return;
+          if (/FreeTierError|too many requests|rate[_ -]?limit|quota[_ -]?exceeded|insufficient_quota|usage limit|free limit|\\bstatus(?:Code)?[:=\\s]+429\\b/i.test(txt)) {
+            lastRateEmit = now;
+            console.debug("__STUDIO_RATE_LIMIT__");
+          }
+        };
+
         const interceptWebDirPicker = () => {
+          checkRateLimitUi();
           const dialogs = document.querySelectorAll("#directory-picker, [role='dialog'], [data-slot='dialog-content']");
           for (const dlg of dialogs) {
             if (dlg.dataset.studioHandled) continue;
@@ -399,11 +416,30 @@ webview.addEventListener("dom-ready", () => {
       }
     `)
     .catch((err) => console.error("[studio] webview hook error:", err));
+
+  if (pendingAutoRetryAfterRotate) {
+    pendingAutoRetryAfterRotate = false;
+    setTimeout(() => {
+      webview
+        .executeJavaScript(`
+          (() => {
+            const btns = [...document.querySelectorAll("button")];
+            const retry = btns.find((b) => b.textContent && /^retry$/i.test(b.textContent.trim()) && !b.disabled);
+            if (retry) retry.click();
+          })()
+        `)
+        .catch(() => {});
+    }, 1200);
+  }
 });
 
 webview.addEventListener("console-message", async (ev) => {
   if (ev.message === "__STUDIO_TOGGLE_MEDIA__") {
     toggleMediaPlayPause();
+    return;
+  }
+  if (ev.message === "__STUDIO_RATE_LIMIT__") {
+    void window.studioApi.triggerAutoRotate("ui-rate-limit");
     return;
   }
   if (ev.message === "__STUDIO_OPEN_PROJECT__" && !pickingProjectFolder) {
@@ -609,6 +645,15 @@ window.studioApi.onStreamReady((payload) => {
   }
 });
 window.studioApi.onAutoRotated(() => {
+  try {
+    const activeUrl = typeof webview.getURL === "function" ? webview.getURL() : "";
+    if (activeUrl && activeUrl.startsWith("http://127.0.0.1")) {
+      currentServerUrl = activeUrl;
+    }
+  } catch {
+    // Keep existing currentServerUrl if webview URL lookup fails.
+  }
+  pendingAutoRetryAfterRotate = true;
   loadedWebviewUrl = "";
 });
 

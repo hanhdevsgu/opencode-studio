@@ -53,7 +53,7 @@ const rotator = new ProxyRotator(parseProxyList(settings.proxiesRaw).valid);
 rotator.setEnabled(settings.proxyEnabled);
 rotator.setMode(settings.rotationMode);
 
-const rateLimitGuard = new AutoRotateGuard(20000);
+const rateLimitGuard = new AutoRotateGuard(6000);
 const ipTokenTracker = new IpTokenTracker();
 const warpTunnel = new WarpTunnelManager({
   profileRoot: PROFILE_ROOT,
@@ -206,6 +206,7 @@ function createWindow() {
     height: 900,
     minWidth: 1080,
     minHeight: 720,
+    show: false,
     backgroundColor: "#0b0d12",
     title: "OpenCode",
     icon: path.join(__dirname, "..", "renderer", "assets", "opencode-icon.png"),
@@ -218,6 +219,11 @@ function createWindow() {
     },
   });
 
+  mainWindow.once("ready-to-show", () => {
+    if (mainWindow && !mainWindow.isDestroyed()) {
+      mainWindow.show();
+    }
+  });
   mainWindow.setMenuBarVisibility(false);
   mainWindow.loadFile(path.join(__dirname, "..", "renderer", "index.html"));
 }
@@ -368,6 +374,14 @@ ipcMain.handle("studio:rotateProxy", async () => {
   const ipRes = await refreshAndBroadcastIp();
   if (ipRes.ok) pushLog(`[rotator] current IP: ${ipRes.ip}`);
   return rotator.getState();
+});
+
+ipcMain.handle("studio:triggerAutoRotate", async (_ev, reason) => {
+  if (!rateLimitGuard.canTrigger()) {
+    return { triggered: false };
+  }
+  await handleAutoRotateOnLimit(String(reason || "ui-rate-limit"));
+  return { triggered: true };
 });
 
 ipcMain.handle("studio:probeProxies", async () => {
@@ -564,14 +578,22 @@ ipcMain.handle("studio:refreshYoutubeStream", async () => {
   };
 });
 
+let tokenStatsInFlight = false;
+
 async function refreshAndBroadcastTokenStats() {
-  const cliPath = serverManager.cliPath || resolveOpenCodeCliPath(settings.cliPathOverride);
-  const stats = await fetchTokenStats(cliPath);
-  const snap = ipTokenTracker.update(stats);
-  if (mainWindow && !mainWindow.isDestroyed()) {
-    mainWindow.webContents.send("studio:tokenStats", snap);
+  if (tokenStatsInFlight) return ipTokenTracker.getSnapshot();
+  tokenStatsInFlight = true;
+  try {
+    const cliPath = serverManager.cliPath || resolveOpenCodeCliPath(settings.cliPathOverride);
+    const stats = await fetchTokenStats(cliPath);
+    const snap = ipTokenTracker.update(stats);
+    if (mainWindow && !mainWindow.isDestroyed()) {
+      mainWindow.webContents.send("studio:tokenStats", snap);
+    }
+    return snap;
+  } finally {
+    tokenStatsInFlight = false;
   }
-  return snap;
 }
 
 ipcMain.handle("studio:getTokenStats", async () => refreshAndBroadcastTokenStats());
@@ -607,11 +629,13 @@ app.whenReady().then(async () => {
     cliPathOverride: settings.cliPathOverride,
     proxyRotator: getEffectiveProxyRotator(),
   });
-  void refreshAndBroadcastIp();
-  void refreshAndBroadcastTokenStats();
+  setTimeout(() => {
+    void refreshAndBroadcastIp();
+    void refreshAndBroadcastTokenStats();
+  }, 3000);
   tokenStatsTimer = setInterval(() => {
     void refreshAndBroadcastTokenStats();
-  }, 10000);
+  }, 30000);
 });
 
 app.on("before-quit", async (ev) => {

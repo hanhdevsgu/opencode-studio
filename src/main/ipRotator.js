@@ -244,12 +244,14 @@ async function checkPublicIp() {
 
 const RATE_LIMIT_PATTERNS = [
   /FreeTierError/i,
-  /\b429\b.*(rate|limit|quota|too many)/i,
+  /\bstatus(?:Code)?["':=\s]+429\b/i,
+  /\b429\b.*(rate|limit|quota|too many|requests|exceeded)/i,
   /\b403\b.*(limit|quota|free|tier|exceeded)/i,
   /rate[_ -]?limit/i,
-  /quota[_ -]?exceeded/i,
-  /daily.*limit/i,
-  /too many requests/i,
+  /quota[_ -]?exceeded|insufficient_quota|exceeded.*quota/i,
+  /(daily|usage|token|free)[_ -]?limit|limit[_ -]?reached/i,
+  /too many requests|TooManyRequests|ResourceExhausted/i,
+  /credits?\s+exhausted|out\s+of\s+(tokens|credits)/i,
 ];
 
 function isRateLimitLogLine(line) {

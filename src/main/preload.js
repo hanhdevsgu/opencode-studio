@@ -8,6 +8,7 @@ contextBridge.exposeInMainWorld("studioApi", {
   saveSettings: (settings) => ipcRenderer.invoke("studio:saveSettings", settings),
   saveVideoTimeSync: (videoTime) => ipcRenderer.sendSync("studio:saveVideoTimeSync", videoTime),
   rotateProxy: () => ipcRenderer.invoke("studio:rotateProxy"),
+  triggerAutoRotate: (reason) => ipcRenderer.invoke("studio:triggerAutoRotate", reason),
   probeProxies: () => ipcRenderer.invoke("studio:probeProxies"),
   checkPublicIp: () => ipcRenderer.invoke("studio:checkPublicIp"),
   getWarpStatus: () => ipcRenderer.invoke("studio:getWarpStatus"),
