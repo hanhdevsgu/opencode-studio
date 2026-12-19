@@ -411,7 +411,6 @@ webview.addEventListener("console-message", async (ev) => {
     webview.style.opacity = "0";
     try {
       const picked = await window.studioApi.pickProjectFolder();
-      webview.style.opacity = "1";
       const folderPath = picked && picked.folderPath ? picked.folderPath : "";
       const rects = await webview
         .executeJavaScript(`
