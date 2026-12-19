@@ -3,6 +3,11 @@ const fs = require("node:fs");
 const os = require("node:os");
 const path = require("node:path");
 const { pathToFileURL } = require("node:url");
+
+const gotSingleInstanceLock = app.requestSingleInstanceLock();
+if (!gotSingleInstanceLock) {
+  app.quit();
+}
 const { extractYouTubeVideoId, resolveYouTubeStreamUrls } = require("./youtubeHelper");
 const { fetchTokenStats, IpTokenTracker } = require("./tokenStats");
 
@@ -894,7 +899,15 @@ ipcMain.handle("studio:resetApp", async () => {
   return { settings, tokenStats: snap };
 });
 
+app.on("second-instance", () => {
+  if (mainWindow && !mainWindow.isDestroyed()) {
+    if (mainWindow.isMinimized()) mainWindow.restore();
+    mainWindow.focus();
+  }
+});
+
 app.whenReady().then(async () => {
+  if (!gotSingleInstanceLock) return;
   session.defaultSession.webRequest.onBeforeSendHeaders(
     { urls: ["https://www.youtube.com/*", "https://www.youtube-nocookie.com/*"] },
     (details, callback) => {
@@ -909,16 +922,18 @@ app.whenReady().then(async () => {
     activeRelayUrl = await localRelay.start(41898).catch(() => localRelay.start(0));
     localRelay.setUpstream("");
     if (settings.proxyXoayKey) {
-      const initPx = await fetchProxyXoayUpstream(settings.proxyXoayKey);
-      if (initPx.ok && (await probeHttpConnect(initPx.url, "opencode.ai:443", 5000))) {
-        lastProxyXoayUrl = initPx.url;
-        lastProxyXoayExitIp = initPx.exitIp || "";
-        activeBuiltInWarpUrl = initPx.url;
-        localRelay.setUpstream(activeBuiltInWarpUrl);
-        pushLog(`[proxyxoay] startup attached (${initPx.isp || "vn"} ${initPx.location || ""}) -> ${initPx.exitIp || maskProxyUrl(initPx.url)}`);
-      } else {
-        pushLog(`[proxyxoay] startup skipped (${initPx.reason || "connect-failed"})`);
-      }
+      void (async () => {
+        const initPx = await fetchProxyXoayUpstream(settings.proxyXoayKey);
+        if (initPx.ok && (await probeHttpConnect(initPx.url, "opencode.ai:443", 5000))) {
+          lastProxyXoayUrl = initPx.url;
+          lastProxyXoayExitIp = initPx.exitIp || "";
+          activeBuiltInWarpUrl = initPx.url;
+          localRelay.setUpstream(activeBuiltInWarpUrl);
+          pushLog(`[proxyxoay] startup attached (${initPx.isp || "vn"} ${initPx.location || ""}) -> ${initPx.exitIp || maskProxyUrl(initPx.url)}`);
+        } else {
+          pushLog(`[proxyxoay] startup skipped (${initPx.reason || "connect-failed"})`);
+        }
+      })();
     }
     return serverManager.start({
       port: settings.port,
@@ -930,7 +945,9 @@ app.whenReady().then(async () => {
   configureAutoRotateTimer();
   void resolveAndSendStartupStream();
   await serverBootPromise;
-  publicProxyPool.startBackgroundHarvester(4);
+  if (!settings.proxyXoayKey) {
+    publicProxyPool.startBackgroundHarvester(4);
+  }
   if (!process.env.OPENCODE_SKIP_AUTO_UPDATE) {
     void checkGitAutoUpdate(app.getAppPath(), (line) => pushLog(line))
       .then((upd) => {
