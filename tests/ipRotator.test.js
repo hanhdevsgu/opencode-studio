@@ -8,6 +8,7 @@ const {
   maskProxyUrl,
 } = require("../src/main/ipRotator");
 const { buildWireproxyConfig } = require("../src/main/warpTunnel");
+const { extractYouTubeVideoId } = require("../src/main/youtubeHelper");
 
 test("parseProxyList validates, normalizes, deduplicates, and separates invalid entries", () => {
   const input = [
@@ -95,4 +96,14 @@ test("buildWireproxyConfig formats valid isolated SOCKS5 WARP config", () => {
   assert.match(conf, /PrivateKey = PRIV_KEY/);
   assert.match(conf, /Address = 172\.16\.0\.2\/32, 2606:4700::2\/128/);
   assert.match(conf, /BindAddress = 127\.0\.0\.1:40000/);
+});
+
+test("extractYouTubeVideoId parses watch, youtu.be, shorts, and rejects invalid URLs", () => {
+  assert.equal(
+    extractYouTubeVideoId("https://www.youtube.com/watch?v=btOTBD_TShk&list=RDbtOTBD_TShk&start_radio=1"),
+    "btOTBD_TShk"
+  );
+  assert.equal(extractYouTubeVideoId("https://youtu.be/Eta3THJfNgE"), "Eta3THJfNgE");
+  assert.equal(extractYouTubeVideoId("https://youtube.com/shorts/abcDEF12345"), "abcDEF12345");
+  assert.equal(extractYouTubeVideoId("https://example.com/watch?v=123"), null);
 });

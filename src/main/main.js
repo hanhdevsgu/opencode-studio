@@ -1,9 +1,9 @@
-const { app, BrowserWindow, dialog, ipcMain, shell } = require("electron");
-const { spawn } = require("node:child_process");
+const { app, BrowserWindow, dialog, ipcMain, session, shell } = require("electron");
 const fs = require("node:fs");
 const os = require("node:os");
 const path = require("node:path");
 const { pathToFileURL } = require("node:url");
+const { extractYouTubeVideoId } = require("./youtubeHelper");
 
 app.commandLine.appendSwitch("autoplay-policy", "no-user-gesture-required");
 app.commandLine.appendSwitch("enable-gpu-rasterization");
@@ -210,10 +210,6 @@ function resolveBgVideoUrl() {
   if (custom && fs.existsSync(custom)) {
     return pathToFileURL(custom).toString();
   }
-  const defaultPath = path.join(PROFILE_ROOT, "media", "bg-video.mp4");
-  if (fs.existsSync(defaultPath)) {
-    return pathToFileURL(defaultPath).toString();
-  }
   return "";
 }
 
@@ -233,9 +229,9 @@ ipcMain.handle("studio:getBootstrap", async () => ({
   profileRoot: PROFILE_ROOT,
   configDir: OPENCODE_CONFIG_DIR,
   bgVideoUrl: resolveBgVideoUrl(),
+  youtubeVideoId: settings.youtubeVideoId || "",
   opencodeConfigText: readOpenCodeConfigText(),
   agentsMdText: readAgentsMdText(),
-  logs: [...logBuffer],
 }));
 
 ipcMain.handle("studio:startServer", async () =>
@@ -365,96 +361,47 @@ ipcMain.handle("studio:pickVideoFile", async () => {
   });
   if (res.canceled || !res.filePaths.length) return null;
   const filePath = res.filePaths[0];
-  settings = writeStudioSettings({ ...settings, videoPathOverride: filePath, videoEnabled: true });
+  settings = writeStudioSettings({
+    ...settings,
+    videoPathOverride: filePath,
+    youtubeVideoId: "",
+    videoTime: 0,
+    videoEnabled: true,
+  });
   return {
     filePath,
     bgVideoUrl: pathToFileURL(filePath).toString(),
   };
 });
 
-ipcMain.handle("studio:downloadYoutubeVideo", async (_ev, rawUrl) => {
+ipcMain.handle("studio:setYoutubeVideo", async (_ev, rawUrl) => {
   const url = String(rawUrl || "").trim();
-  if (!/^https?:\/\/(www\.|m\.)?(youtube\.com|youtu\.be)\//i.test(url)) {
-    throw new Error("Invalid YouTube URL");
+  const videoId = extractYouTubeVideoId(url);
+  if (!videoId) {
+    throw new Error("Link YouTube không hợp lệ");
   }
-
-  const mediaDir = path.join(PROFILE_ROOT, "media");
-  fs.mkdirSync(mediaDir, { recursive: true });
-  const finalTarget = path.join(mediaDir, `bg-video-${Date.now()}.mp4`);
-
-  const emitProgress = (msg) => {
-    if (mainWindow && !mainWindow.isDestroyed()) {
-      mainWindow.webContents.send("studio:videoProgress", msg);
-    }
-  };
-
-  emitProgress("Đang lấy thông tin & tải video...");
-
-  await new Promise((resolve, reject) => {
-    const args = [
-      "--no-playlist",
-      "--js-runtimes",
-      "node",
-      "--newline",
-      "-f",
-      "bestvideo[vcodec^=avc1][height<=1080]+bestaudio[acodec^=mp4a]/bestvideo[height<=1080][ext=mp4]+bestaudio[ext=m4a]/best[ext=mp4]/best",
-      "--merge-output-format",
-      "mp4",
-      "-o",
-      finalTarget,
-      url,
-    ];
-    const child = spawn("yt-dlp", args, { windowsHide: true });
-
-    child.stdout.on("data", (chunk) => {
-      const lines = chunk.toString("utf8").split(/\r?\n/);
-      for (const line of lines) {
-        const trimmed = line.trim();
-        if (trimmed && (trimmed.includes("[download]") || trimmed.includes("[Merger]"))) {
-          emitProgress(trimmed);
-        }
-      }
-    });
-
-    child.stderr.on("data", (chunk) => {
-      const msg = chunk.toString("utf8").trim();
-      if (msg && !msg.startsWith("WARNING:")) {
-        pushLog(`[yt-dlp] ${msg}`);
-      }
-    });
-
-    child.on("error", (err) => reject(err));
-    child.on("exit", (code) => {
-      if (code === 0 && fs.existsSync(finalTarget)) {
-        resolve();
-      } else {
-        reject(new Error(`yt-dlp exited with code ${code}`));
-      }
-    });
-  });
 
   settings = writeStudioSettings({
     ...settings,
-    videoPathOverride: finalTarget,
-    videoEnabled: true,
+    videoPathOverride: "",
+    youtubeVideoId: videoId,
     videoTime: 0,
+    videoEnabled: true,
     lastYoutubeUrl: url,
   });
 
-  for (const name of fs.readdirSync(mediaDir)) {
-    const full = path.join(mediaDir, name);
-    if (full !== finalTarget && name.startsWith("bg-video")) {
-      try { fs.unlinkSync(full); } catch {}
-    }
-  }
-
-  emitProgress("Tải xong! Đang chuyển sang video mới...");
-  return {
-    bgVideoUrl: pathToFileURL(finalTarget).toString(),
-  };
+  return { videoId };
 });
 
 app.whenReady().then(async () => {
+  session.defaultSession.webRequest.onBeforeSendHeaders(
+    { urls: ["https://www.youtube.com/*", "https://www.youtube-nocookie.com/*"] },
+    (details, callback) => {
+      details.requestHeaders.Referer = "https://www.youtube.com/";
+      callback({ requestHeaders: details.requestHeaders });
+    }
+  );
+
   createWindow();
   configureAutoRotateTimer();
   await serverManager.start({

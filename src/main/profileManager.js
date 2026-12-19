@@ -34,7 +34,8 @@ const DEFAULT_STUDIO_SETTINGS = {
   videoMuted: false,
   videoTime: 0,
   videoPathOverride: "",
-  lastYoutubeUrl: "",
+  youtubeVideoId: "Eta3THJfNgE",
+  lastYoutubeUrl: "https://www.youtube.com/watch?v=Eta3THJfNgE",
 };
 
 function ensureProfileDirs() {

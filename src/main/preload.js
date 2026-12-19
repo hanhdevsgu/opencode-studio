@@ -16,7 +16,7 @@ contextBridge.exposeInMainWorld("studioApi", {
   pickAgentsFile: () => ipcRenderer.invoke("studio:pickAgentsFile"),
   openExternalUrl: (url) => ipcRenderer.invoke("studio:openExternalUrl", url),
   pickCliPath: () => ipcRenderer.invoke("studio:pickCliPath"),
-  downloadYoutubeVideo: (url) => ipcRenderer.invoke("studio:downloadYoutubeVideo", url),
+  setYoutubeVideo: (url) => ipcRenderer.invoke("studio:setYoutubeVideo", url),
   pickVideoFile: () => ipcRenderer.invoke("studio:pickVideoFile"),
   onServerStatus: (cb) => ipcRenderer.on("studio:serverStatus", (_ev, data) => cb(data)),
   onProxyState: (cb) => ipcRenderer.on("studio:proxyState", (_ev, data) => cb(data)),
