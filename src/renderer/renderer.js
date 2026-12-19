@@ -421,24 +421,31 @@ webview.addEventListener("dom-ready", () => {
           }
           const inp = dlg.querySelector("input");
           if (inp) {
+            inp.focus();
             const setter = Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, "value").set;
             setter.call(inp, folderPath);
             inp.dispatchEvent(new Event("input", { bubbles: true }));
-            await new Promise((r) => setTimeout(r, 120));
-            inp.dispatchEvent(
-              new KeyboardEvent("keydown", {
-                key: "Enter",
-                code: "Enter",
-                keyCode: 13,
-                which: 13,
-                bubbles: true,
-                cancelable: true,
-              })
-            );
+            await new Promise((r) => setTimeout(r, 250));
+            const sendEnter = () => {
+              inp.dispatchEvent(
+                new KeyboardEvent("keydown", {
+                  key: "Enter",
+                  code: "Enter",
+                  keyCode: 13,
+                  which: 13,
+                  bubbles: true,
+                  cancelable: true,
+                })
+              );
+            };
+            sendEnter();
+            setTimeout(() => {
+              if (dlg.isConnected) sendEnter();
+            }, 450);
           }
           const slash = String.fromCharCode(92);
           const normalizedTarget = folderPath.split(slash).join("/").toLowerCase();
-          const deadline = Date.now() + 1800;
+          const deadline = Date.now() + 2600;
           while (Date.now() < deadline) {
             if (!dlg.isConnected) return true;
             const txt = (dlg.textContent || "").split(slash).join("/").toLowerCase();
@@ -448,7 +455,7 @@ webview.addEventListener("dom-ready", () => {
                 return true;
               }
             }
-            await new Promise((r) => setTimeout(r, 50));
+            await new Promise((r) => setTimeout(r, 60));
           }
           if (!dlg.isConnected) return true;
           if (cancelBtn) cancelBtn.click();
