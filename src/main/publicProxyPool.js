@@ -25,6 +25,16 @@ const SOCKS5_FEEDS = [
   "https://raw.githubusercontent.com/ErcinDedeoglu/proxies/main/proxies/socks5.txt",
 ];
 
+const SOCKS4_FEEDS = [
+  "https://api.proxyscrape.com/v4/free-proxy-list/get?request=display_proxies&protocol=socks4&proxy_format=ipport&format=text",
+  "https://raw.githubusercontent.com/TheSpeedX/PROXY-List/master/socks4.txt",
+  "https://raw.githubusercontent.com/monosans/proxy-list/main/proxies/socks4.txt",
+  "https://raw.githubusercontent.com/proxifly/free-proxy-list/main/proxies/protocols/socks4/data.txt",
+  "https://raw.githubusercontent.com/zloi-user/hideip.me/main/socks4.txt",
+  "https://raw.githubusercontent.com/roosterkid/openproxylist/main/SOCKS4_RAW.txt",
+  "https://raw.githubusercontent.com/ErcinDedeoglu/proxies/main/proxies/socks4.txt",
+];
+
 const GEONODE_URL =
   "https://proxylist.geonode.com/api/proxy-list?limit=150&page=1&sort_by=lastChecked&sort_type=desc&protocols=http";
 
@@ -138,6 +148,58 @@ function probeSocks5ProxyForOpenCode(proxyUrl, timeoutMs = 4500) {
   });
 }
 
+function probeSocks4ProxyForOpenCode(proxyUrl, timeoutMs = 4500) {
+  return new Promise((resolve) => {
+    let parsed;
+    try {
+      parsed = new URL(proxyUrl);
+    } catch {
+      resolve({ ok: false, reason: "bad-url" });
+      return;
+    }
+    let settled = false;
+    const finish = (res) => {
+      if (settled) return;
+      settled = true;
+      resolve(res);
+    };
+    const sock = net.connect(Number(parsed.port || 1080), parsed.hostname, () => {
+      const h = Buffer.from("opencode.ai", "utf8");
+      const req = Buffer.alloc(10 + h.length);
+      req[0] = 0x04;
+      req[1] = 0x01;
+      req.writeUInt16BE(443, 2);
+      req[4] = 0x00;
+      req[5] = 0x00;
+      req[6] = 0x00;
+      req[7] = 0x01;
+      req[8] = 0x00;
+      h.copy(req, 9);
+      req[9 + h.length] = 0x00;
+      sock.write(req);
+    });
+    sock.setTimeout(timeoutMs);
+    sock.on("data", (buf) => {
+      if (buf.length < 8 || buf[1] !== 0x5a) {
+        sock.destroy();
+        return finish({ ok: false, reason: "socks4-connect" });
+      }
+      sock.removeAllListeners("data");
+      sock.removeAllListeners("timeout");
+      sock.removeAllListeners("error");
+      probeTlsOpenCodeOnSocket(sock, timeoutMs, finish);
+    });
+    sock.on("timeout", () => {
+      sock.destroy();
+      finish({ ok: false, reason: "socks4-timeout" });
+    });
+    sock.on("error", () => {
+      sock.destroy();
+      finish({ ok: false, reason: "socks4-error" });
+    });
+  });
+}
+
 /**
  * Probe an HTTP proxy for CONNECT + non-429 response from opencode.ai.
  */
@@ -243,6 +305,7 @@ class PublicProxyPool {
     await Promise.allSettled([
       ...PROXY_FEEDS.map((url) => collectFeedLines(url, "http")),
       ...SOCKS5_FEEDS.map((url) => collectFeedLines(url, "socks5")),
+      ...SOCKS4_FEEDS.map((url) => collectFeedLines(url, "socks4")),
       (async () => {
         const res = await fetch(GEONODE_URL, { signal: AbortSignal.timeout(6000) });
         if (!res.ok) return;
@@ -277,6 +340,8 @@ class PublicProxyPool {
             if (this.isBurned(url)) return null;
             const res = url.startsWith("socks5://")
               ? await probeSocks5ProxyForOpenCode(url, 4000)
+              : url.startsWith("socks4://")
+              ? await probeSocks4ProxyForOpenCode(url, 4000)
               : await probeHttpProxyForOpenCode(url, 4000);
             return res.ok ? url : null;
           })
@@ -319,4 +384,5 @@ module.exports = {
   PublicProxyPool,
   probeHttpProxyForOpenCode,
   probeSocks5ProxyForOpenCode,
+  probeSocks4ProxyForOpenCode,
 };

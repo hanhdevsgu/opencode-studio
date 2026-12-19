@@ -193,6 +193,9 @@ test("LocalProxyRelay parses http and socks5 upstream URLs", () => {
   assert.equal(relay.upstream.protocol, "socks5");
   assert.equal(relay.upstream.port, 1080);
   assert.equal(relay.upstream.username, "user");
+  relay.setUpstream("socks4://127.0.0.1:1080");
+  assert.equal(relay.upstream.protocol, "socks4");
+  assert.equal(relay.upstream.port, 1080);
   relay.setUpstream("http://127.0.0.1:8080");
   assert.equal(relay.upstream.protocol, "http");
   assert.equal(relay.upstream.port, 8080);
