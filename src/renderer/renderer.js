@@ -435,11 +435,12 @@ webview.addEventListener("dom-ready", () => {
               })
             );
           }
-          const normalizedTarget = folderPath.replace(/\\/g, "/").toLowerCase();
+          const slash = String.fromCharCode(92);
+          const normalizedTarget = folderPath.split(slash).join("/").toLowerCase();
           const deadline = Date.now() + 1800;
           while (Date.now() < deadline) {
             if (!dlg.isConnected) return true;
-            const txt = (dlg.textContent || "").replace(/\\/g, "/").toLowerCase();
+            const txt = (dlg.textContent || "").split(slash).join("/").toLowerCase();
             if (txt.includes(normalizedTarget)) {
               if (selectBtn && !selectBtn.disabled) {
                 selectBtn.click();
@@ -454,7 +455,7 @@ webview.addEventListener("dom-ready", () => {
         };
       }
     `)
-    .catch(() => {});
+    .catch((err) => console.error("[studio] webview hook error:", err));
 });
 
 webview.addEventListener("console-message", async (ev) => {
