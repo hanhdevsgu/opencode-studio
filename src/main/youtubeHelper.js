@@ -39,6 +39,7 @@ function extractYouTubeVideoId(rawUrl) {
 function resolveYouTubeStreamUrls(url, timeoutMs = 15000) {
   return new Promise((resolve) => {
     const args = [
+      "--no-cache-dir",
       "--no-playlist",
       "--js-runtimes",
       "node",

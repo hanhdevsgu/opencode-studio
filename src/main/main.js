@@ -232,10 +232,22 @@ function resolveBgVideoUrl() {
 
 const STREAM_CACHE_MAX_AGE_MS = 3 * 60 * 60 * 1000;
 
+function isStreamUrlValid(url, resolvedAt) {
+  try {
+    const expireSec = Number(new URL(url).searchParams.get("expire") || 0);
+    if (expireSec > 0) {
+      return Date.now() / 1000 < expireSec - 600;
+    }
+  } catch {
+    // Fall back to resolvedAt age check if URL parsing fails.
+  }
+  return Date.now() - (Number(resolvedAt) || 0) <= STREAM_CACHE_MAX_AGE_MS;
+}
+
 function getValidCachedStream() {
   const c = settings.cachedStream;
   if (!c || !c.videoUrl || c.videoId !== settings.youtubeVideoId) return null;
-  if (Date.now() - (Number(c.resolvedAt) || 0) > STREAM_CACHE_MAX_AGE_MS) return null;
+  if (!isStreamUrlValid(c.videoUrl, c.resolvedAt)) return null;
   return { videoUrl: c.videoUrl, audioUrl: c.audioUrl || null };
 }
 
@@ -475,6 +487,28 @@ ipcMain.handle("studio:setYoutubeVideo", async (_ev, rawUrl) => {
   return {
     videoId,
     streamUrls: resolved.ok ? { videoUrl: resolved.videoUrl, audioUrl: resolved.audioUrl } : null,
+  };
+});
+
+ipcMain.handle("studio:refreshYoutubeStream", async () => {
+  cachedStartupStream = null;
+  if (!settings.youtubeVideoId) return null;
+  const ytUrl = settings.lastYoutubeUrl || `https://www.youtube.com/watch?v=${settings.youtubeVideoId}`;
+  const resolved = await resolveYouTubeStreamUrls(ytUrl);
+  if (!resolved.ok) return null;
+  cachedStartupStream = { videoUrl: resolved.videoUrl, audioUrl: resolved.audioUrl };
+  settings = writeStudioSettings({
+    ...settings,
+    cachedStream: {
+      videoId: settings.youtubeVideoId,
+      videoUrl: resolved.videoUrl,
+      audioUrl: resolved.audioUrl || "",
+      resolvedAt: Date.now(),
+    },
+  });
+  return {
+    videoId: settings.youtubeVideoId,
+    streamUrls: cachedStartupStream,
   };
 });
 

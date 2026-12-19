@@ -138,6 +138,8 @@ function syncAudioToVideo(forceSeek = false) {
   }
 }
 
+let streamRetryCount = 0;
+
 bgVideo.addEventListener("timeupdate", () => {
   if (activeMediaMode !== "local") return;
   updateVideoTimeDisplay();
@@ -149,14 +151,28 @@ bgVideo.addEventListener("loadedmetadata", () => {
   if (pendingResumeTime > 0 && Number.isFinite(bgVideo.duration) && pendingResumeTime < bgVideo.duration) {
     const target = pendingResumeTime;
     pendingResumeTime = 0;
-    bgVideo.currentTime = target;
-    if (hasSeparateAudio) bgAudio.currentTime = target;
+    if (Math.abs(bgVideo.currentTime - target) > 1.5) {
+      bgVideo.currentTime = target;
+    }
+    if (hasSeparateAudio && Math.abs(bgAudio.currentTime - bgVideo.currentTime) > 1.5) {
+      bgAudio.currentTime = bgVideo.currentTime;
+    }
   } else {
     pendingResumeTime = 0;
   }
   updateVideoTimeDisplay();
   if (videoEnabledState) {
     bgVideo.play().catch(() => {});
+  }
+});
+bgVideo.addEventListener("error", async () => {
+  if (activeMediaMode !== "local" || !/^https?:\/\//i.test(bgVideo.currentSrc || bgVideo.src || "")) return;
+  if (streamRetryCount >= 1) return;
+  streamRetryCount += 1;
+  const resumeAt = Math.max(0, Math.floor(bgVideo.currentTime || pendingResumeTime || 0));
+  const refreshed = await window.studioApi.refreshYoutubeStream().catch(() => null);
+  if (refreshed && refreshed.streamUrls && refreshed.streamUrls.videoUrl) {
+    playDirectStreams(refreshed.streamUrls, resumeAt);
   }
 });
 bgVideo.addEventListener("seeked", () => {
@@ -295,10 +311,13 @@ function playDirectStreams(streamUrls, resumeSec = 0) {
   ytPlayerHost.classList.add("hidden");
   activeMediaMode = "local";
   hasSeparateAudio = Boolean(streamUrls.audioUrl);
-  pendingResumeTime = resumeSec;
-  bgVideo.src = streamUrls.videoUrl;
+  streamRetryCount = 0;
+  const sec = Math.max(0, Math.floor(Number(resumeSec) || 0));
+  pendingResumeTime = sec;
+  const frag = sec > 0 ? `#t=${sec}` : "";
+  bgVideo.src = `${streamUrls.videoUrl}${frag}`;
   if (streamUrls.audioUrl) {
-    bgAudio.src = streamUrls.audioUrl;
+    bgAudio.src = `${streamUrls.audioUrl}${frag}`;
   } else {
     bgAudio.pause();
     bgAudio.removeAttribute("src");
