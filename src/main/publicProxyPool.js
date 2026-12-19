@@ -8,6 +8,10 @@ const PROXY_FEEDS = [
   "https://raw.githubusercontent.com/monosans/proxy-list/main/proxies/http.txt",
   "https://raw.githubusercontent.com/proxifly/free-proxy-list/main/proxies/protocols/https/data.txt",
   "https://raw.githubusercontent.com/vakhov/fresh-proxy-list/main/https.txt",
+  "https://raw.githubusercontent.com/sunny9577/proxy-scraper/master/proxies.txt",
+  "https://raw.githubusercontent.com/zloi-user/hideip.me/main/http.txt",
+  "https://raw.githubusercontent.com/roosterkid/openproxylist/main/HTTPS_RAW.txt",
+  "https://raw.githubusercontent.com/ErcinDedeoglu/proxies/main/proxies/http.txt",
 ];
 
 const SOCKS5_FEEDS = [
@@ -16,6 +20,9 @@ const SOCKS5_FEEDS = [
   "https://raw.githubusercontent.com/monosans/proxy-list/main/proxies/socks5.txt",
   "https://raw.githubusercontent.com/proxifly/free-proxy-list/main/proxies/protocols/socks5/data.txt",
   "https://raw.githubusercontent.com/hookzof/socks5_list/master/proxy.txt",
+  "https://raw.githubusercontent.com/zloi-user/hideip.me/main/socks5.txt",
+  "https://raw.githubusercontent.com/roosterkid/openproxylist/main/SOCKS5_RAW.txt",
+  "https://raw.githubusercontent.com/ErcinDedeoglu/proxies/main/proxies/socks5.txt",
 ];
 
 const GEONODE_URL =
@@ -218,29 +225,24 @@ class PublicProxyPool {
     }
 
     const found = new Set();
+    const collectFeedLines = async (url, protocol) => {
+      const res = await fetch(url, { signal: AbortSignal.timeout(8000) });
+      if (!res.ok) return;
+      const text = await res.text();
+      const lines = text.split(/\r?\n/);
+      const limit = Math.min(lines.length, 15000);
+      const step = lines.length > limit ? Math.floor(lines.length / limit) : 1;
+      for (let i = 0; i < lines.length; i += step) {
+        const line = lines[i].trim().replace(/^(?:https?|socks5?):\/\//i, "");
+        if (/^\d{1,3}(?:\.\d{1,3}){3}:\d{2,5}$/.test(line)) {
+          found.add(`${protocol}://${line}`);
+        }
+      }
+    };
+
     await Promise.allSettled([
-      ...PROXY_FEEDS.map(async (url) => {
-        const res = await fetch(url, { signal: AbortSignal.timeout(6000) });
-        if (!res.ok) return;
-        const text = await res.text();
-        for (const raw of text.split(/\r?\n/)) {
-          const line = raw.trim().replace(/^https?:\/\//i, "");
-          if (/^\d{1,3}(?:\.\d{1,3}){3}:\d{2,5}$/.test(line)) {
-            found.add(`http://${line}`);
-          }
-        }
-      }),
-      ...SOCKS5_FEEDS.map(async (url) => {
-        const res = await fetch(url, { signal: AbortSignal.timeout(6000) });
-        if (!res.ok) return;
-        const text = await res.text();
-        for (const raw of text.split(/\r?\n/)) {
-          const line = raw.trim().replace(/^socks5?:\/\//i, "");
-          if (/^\d{1,3}(?:\.\d{1,3}){3}:\d{2,5}$/.test(line)) {
-            found.add(`socks5://${line}`);
-          }
-        }
-      }),
+      ...PROXY_FEEDS.map((url) => collectFeedLines(url, "http")),
+      ...SOCKS5_FEEDS.map((url) => collectFeedLines(url, "socks5")),
       (async () => {
         const res = await fetch(GEONODE_URL, { signal: AbortSignal.timeout(6000) });
         if (!res.ok) return;
