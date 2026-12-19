@@ -151,6 +151,65 @@ function getEffectiveProxyRotator() {
   return rotator;
 }
 
+function readServerBasicAuthHeader() {
+  try {
+    const svcPath = path.join(PROFILE_ROOT, "state", "opencode", "service.json");
+    const svc = JSON.parse(fs.readFileSync(svcPath, "utf8"));
+    if (svc && svc.password) {
+      return `Basic ${Buffer.from(`opencode:${svc.password}`).toString("base64")}`;
+    }
+  } catch {
+    // Fallback to config service.json
+  }
+  try {
+    const cfgPath = path.join(PROFILE_ROOT, "config", "opencode", "service.json");
+    const cfg = JSON.parse(fs.readFileSync(cfgPath, "utf8"));
+    if (cfg && cfg.password) {
+      return `Basic ${Buffer.from(`opencode:${cfg.password}`).toString("base64")}`;
+    }
+  } catch {
+    // Ignore
+  }
+  return "";
+}
+
+async function continueSessionAfterRotate(triggerLine) {
+  const port = Number(settings.port) || 28900;
+  const auth = readServerBasicAuthHeader();
+  if (!auth) return;
+
+  const headers = { Authorization: auth, "Content-Type": "application/json" };
+  let sessionId = String(triggerLine || "").match(/sessionID=(ses_[^\s"']+)/)?.[1] || "";
+
+  if (!sessionId) {
+    try {
+      const sRes = await fetch(`http://127.0.0.1:${port}/api/session`, {
+        headers: { Authorization: auth },
+        signal: AbortSignal.timeout(5000),
+      });
+      if (sRes.ok) {
+        const sJson = await sRes.json();
+        sessionId = sJson?.data?.[0]?.id || "";
+      }
+    } catch {
+      return;
+    }
+  }
+  if (!sessionId) return;
+
+  try {
+    const pRes = await fetch(`http://127.0.0.1:${port}/api/session/${encodeURIComponent(sessionId)}/prompt`, {
+      method: "POST",
+      headers,
+      body: JSON.stringify({ text: "tiep tuc" }),
+      signal: AbortSignal.timeout(8000),
+    });
+    pushLog(`[auto-rotate] auto-continued session ${sessionId} -> HTTP ${pRes.status}`);
+  } catch (err) {
+    pushLog(`[auto-rotate] auto-continue failed: ${err?.message || err}`);
+  }
+}
+
 async function handleAutoRotateOnLimit(triggerLine) {
   rateLimitGuard.markStart();
   try {
@@ -172,6 +231,8 @@ async function handleAutoRotateOnLimit(triggerLine) {
         at: new Date().toISOString(),
       });
     }
+    await new Promise((r) => setTimeout(r, 400));
+    await continueSessionAfterRotate(triggerLine);
   } finally {
     rateLimitGuard.markEnd();
   }

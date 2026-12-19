@@ -807,42 +807,6 @@ window.studioApi.onStreamReady((payload) => {
 });
 window.studioApi.onAutoRotated(() => {
   pendingAutoRetryAfterRotate = false;
-  setTimeout(() => {
-    webview
-      .executeJavaScript(`
-        (async () => {
-          try {
-            const btns = [...document.querySelectorAll("button")];
-            const retry = btns.find((b) => b.textContent && /^retry$/i.test(b.textContent.trim()) && !b.disabled);
-            if (retry) {
-              retry.click();
-              return "clicked-retry";
-            }
-            let sessionId = "";
-            const m = window.location.pathname.match(/\\/(ses_[^/?#]+)/);
-            if (m) {
-              sessionId = m[1];
-            } else {
-              const sRes = await fetch("/api/session");
-              if (sRes.ok) {
-                const sJson = await sRes.json();
-                sessionId = sJson?.data?.[0]?.id || "";
-              }
-            }
-            if (!sessionId) return "no-session";
-            const pRes = await fetch("/api/session/" + encodeURIComponent(sessionId) + "/prompt", {
-              method: "POST",
-              headers: { "Content-Type": "application/json" },
-              body: JSON.stringify({ text: "tiep tuc" }),
-            });
-            return "prompt-" + pRes.status;
-          } catch (e) {
-            return "err:" + (e && e.message ? e.message : e);
-          }
-        })()
-      `)
-      .catch(() => {});
-  }, 900);
 });
 
 function applyVideoEnabledState(enabled, persist = true) {
