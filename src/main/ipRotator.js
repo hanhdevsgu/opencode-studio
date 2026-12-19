@@ -164,6 +164,7 @@ class ProxyRotator {
       env.HTTP_PROXY = active;
       env.HTTPS_PROXY = active;
       env.ALL_PROXY = active;
+      env.NO_PROXY = "127.0.0.1,localhost";
     } else {
       delete env.HTTP_PROXY;
       delete env.HTTPS_PROXY;

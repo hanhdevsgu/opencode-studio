@@ -83,7 +83,7 @@ test("AutoRotateGuard enforces cooldown and in-flight lock", () => {
   assert.equal(guard.canTrigger(20000), true);
 });
 
-test("buildWireproxyConfig formats valid isolated SOCKS5 WARP config", () => {
+test("buildWireproxyConfig formats valid isolated HTTP and SOCKS5 WARP config", () => {
   const conf = buildWireproxyConfig(
     {
       privateKey: "PRIV_KEY",
@@ -92,11 +92,13 @@ test("buildWireproxyConfig formats valid isolated SOCKS5 WARP config", () => {
       peerPublicKey: "PEER_PUB",
       endpoint: "engage.cloudflareclient.com:2408",
     },
-    40000
+    40000,
+    40001
   );
   assert.match(conf, /PrivateKey = PRIV_KEY/);
   assert.match(conf, /Address = 172\.16\.0\.2\/32, 2606:4700::2\/128/);
-  assert.match(conf, /BindAddress = 127\.0\.0\.1:40000/);
+  assert.match(conf, /\[Socks5\]\nBindAddress = 127\.0\.0\.1:40000/);
+  assert.match(conf, /\[http\]\nBindAddress = 127\.0\.0\.1:40001/);
 });
 
 test("extractYouTubeVideoId parses watch, youtu.be, shorts, and rejects invalid URLs", () => {

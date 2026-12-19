@@ -1,4 +1,4 @@
-const { spawn } = require("node:child_process");
+const { execFile, spawn } = require("node:child_process");
 const crypto = require("node:crypto");
 const fs = require("node:fs");
 const net = require("node:net");
@@ -58,7 +58,7 @@ async function registerWarpDevice() {
   };
 }
 
-function buildWireproxyConfig(profile, socksPort = 40000) {
+function buildWireproxyConfig(profile, socksPort = 40000, httpPort = socksPort + 1) {
   const addr = profile.addressV6
     ? `${profile.addressV4}/32, ${profile.addressV6}/128`
     : `${profile.addressV4}/32`;
@@ -76,6 +76,9 @@ function buildWireproxyConfig(profile, socksPort = 40000) {
     "",
     "[Socks5]",
     `BindAddress = 127.0.0.1:${socksPort}`,
+    "",
+    "[http]",
+    `BindAddress = 127.0.0.1:${httpPort}`,
     "",
   ].join("\n");
 }
@@ -114,81 +117,146 @@ function waitForTcp(host, port, timeoutMs = 8000) {
   });
 }
 
+function killPid(pid) {
+  const num = Number(pid);
+  if (!Number.isInteger(num) || num <= 0) return Promise.resolve();
+  if (process.platform === "win32") {
+    return new Promise((resolve) => {
+      execFile("taskkill", ["/PID", String(num), "/T", "/F"], { windowsHide: true }, () => resolve());
+    });
+  }
+  try {
+    process.kill(num, "SIGTERM");
+  } catch {
+    // ignore
+  }
+  return Promise.resolve();
+}
+
 class WarpTunnelManager {
-  constructor({ profileRoot, socksPort = 40000, onLog }) {
+  constructor({ profileRoot, socksPort = 40000, httpPort = socksPort + 1, onLog }) {
     this.profileRoot = profileRoot;
     this.socksPort = socksPort;
+    this.httpPort = httpPort;
     this.onLog = onLog || (() => {});
     this.warpDir = path.join(profileRoot, "warp");
     this.confPath = path.join(this.warpDir, "warp-socks5.conf");
+    this.metaPath = path.join(this.warpDir, "warp-meta.json");
     this.child = null;
+    this.warmPid = null;
   }
 
   getSocksUrl() {
     return `socks5://127.0.0.1:${this.socksPort}`;
   }
 
+  getHttpUrl() {
+    return `http://127.0.0.1:${this.httpPort}`;
+  }
+
   isAvailable() {
     return Boolean(resolveWireproxyPath(this.profileRoot));
+  }
+
+  async restoreIfRunning() {
+    const open = await waitForTcp("127.0.0.1", this.httpPort, 180);
+    if (!open) return null;
+    try {
+      const meta = JSON.parse(fs.readFileSync(this.metaPath, "utf8"));
+      if (meta && meta.pid) this.warmPid = Number(meta.pid) || null;
+    } catch {
+      // ignore
+    }
+    return {
+      ok: true,
+      httpUrl: this.getHttpUrl(),
+      socksUrl: this.getSocksUrl(),
+      reason: null,
+    };
   }
 
   async ensureStarted(forceRotate = false) {
     const binPath = resolveWireproxyPath(this.profileRoot);
     if (!binPath) {
-      return { ok: false, socksUrl: null, reason: "wireproxy.exe not found" };
+      return { ok: false, httpUrl: null, socksUrl: null, reason: "wireproxy.exe not found" };
     }
 
     fs.mkdirSync(this.warpDir, { recursive: true });
-    if (forceRotate || !fs.existsSync(this.confPath)) {
+    let needsRegister = forceRotate || !fs.existsSync(this.confPath);
+    if (!needsRegister) {
+      try {
+        const rawConf = fs.readFileSync(this.confPath, "utf8");
+        if (!rawConf.includes("[http]")) needsRegister = true;
+      } catch {
+        needsRegister = true;
+      }
+    }
+
+    if (needsRegister) {
       this.onLog("[warp-1.1.1.1] registering fresh Cloudflare WARP identity...");
       const profile = await registerWarpDevice();
-      fs.writeFileSync(this.confPath, buildWireproxyConfig(profile, this.socksPort), "utf8");
+      fs.writeFileSync(this.confPath, buildWireproxyConfig(profile, this.socksPort, this.httpPort), "utf8");
       this.onLog(`[warp-1.1.1.1] registered (${profile.endpoint})`);
     }
 
     await this.stop();
     this.child = spawn(binPath, ["-c", this.confPath], {
+      detached: true,
       windowsHide: true,
-      stdio: ["ignore", "pipe", "pipe"],
+      stdio: "ignore",
     });
+    this.warmPid = this.child.pid || null;
+    this.child.unref();
 
-    this.child.stderr.on("data", (chunk) => {
-      const msg = chunk.toString("utf8").trim();
-      if (msg) this.onLog(`[wireproxy] ${msg}`);
-    });
-
-    const ready = await waitForTcp("127.0.0.1", this.socksPort, 8000);
+    const ready = await waitForTcp("127.0.0.1", this.httpPort, 8000);
     if (!ready) {
       await this.stop();
-      return { ok: false, socksUrl: null, reason: "wireproxy SOCKS5 port did not open" };
+      return { ok: false, httpUrl: null, socksUrl: null, reason: "wireproxy HTTP proxy port did not open" };
     }
 
-    this.onLog(`[warp-1.1.1.1] isolated SOCKS5 tunnel ready at ${this.getSocksUrl()}`);
-    return { ok: true, socksUrl: this.getSocksUrl(), reason: null };
+    try {
+      fs.writeFileSync(
+        this.metaPath,
+        JSON.stringify({ pid: this.warmPid, httpPort: this.httpPort, socksPort: this.socksPort }, null, 2) + "\n",
+        "utf8"
+      );
+    } catch {
+      // ignore
+    }
+
+    this.onLog(`[warp-1.1.1.1] isolated HTTP/SOCKS5 tunnel ready at ${this.getHttpUrl()}`);
+    return {
+      ok: true,
+      httpUrl: this.getHttpUrl(),
+      socksUrl: this.getSocksUrl(),
+      reason: null,
+    };
   }
 
   async rotate() {
     return this.ensureStarted(true);
   }
 
-  async stop() {
-    if (!this.child) return;
-    const proc = this.child;
+  detachForQuit() {
     this.child = null;
-    await new Promise((resolve) => {
-      const timer = setTimeout(() => {
-        try { proc.kill("SIGKILL"); } catch {}
-        resolve();
-      }, 1500);
-      proc.once("exit", () => {
-        clearTimeout(timer);
-        resolve();
-      });
-      try { proc.kill(); } catch {
-        clearTimeout(timer);
-        resolve();
-      }
-    });
+  }
+
+  async stop() {
+    const pids = new Set();
+    if (this.child && this.child.pid) pids.add(this.child.pid);
+    if (this.warmPid) pids.add(this.warmPid);
+    try {
+      const meta = JSON.parse(fs.readFileSync(this.metaPath, "utf8"));
+      if (meta && meta.pid) pids.add(Number(meta.pid));
+    } catch {
+      // ignore
+    }
+    this.child = null;
+    this.warmPid = null;
+    if (pids.size > 0) {
+      await Promise.all([...pids].map((p) => killPid(p)));
+      await new Promise((r) => setTimeout(r, 100));
+    }
   }
 }
 

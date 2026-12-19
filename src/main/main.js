@@ -88,12 +88,12 @@ async function performRotationByStrategy() {
     if (warpTunnel.isAvailable()) {
       const res = await warpTunnel.rotate();
       if (res.ok) {
-        activeBuiltInWarpUrl = res.socksUrl;
+        activeBuiltInWarpUrl = res.httpUrl;
         const snap = ipTokenTracker.onIpRotated();
         if (mainWindow && !mainWindow.isDestroyed()) {
           mainWindow.webContents.send("studio:tokenStats", snap);
         }
-        details.push(`warp-1.1.1.1 -> ${res.socksUrl}`);
+        details.push(`warp-1.1.1.1 -> ${res.httpUrl}`);
       } else {
         details.push(`warp-1.1.1.1 failed (${res.reason})`);
       }
@@ -124,6 +124,7 @@ function getEffectiveProxyRotator() {
           HTTP_PROXY: activeBuiltInWarpUrl,
           HTTPS_PROXY: activeBuiltInWarpUrl,
           ALL_PROXY: activeBuiltInWarpUrl,
+          NO_PROXY: "127.0.0.1,localhost",
         };
       },
     };
@@ -604,6 +605,8 @@ ipcMain.handle("studio:getTokenStats", async () => refreshAndBroadcastTokenStats
 
 ipcMain.handle("studio:resetApp", async () => {
   cachedStartupStream = null;
+  activeBuiltInWarpUrl = "";
+  await warpTunnel.stop();
   settings = resetProfileToClean();
   ipTokenTracker.trackedIps = 1;
   ipTokenTracker.baseline = { ...ipTokenTracker.latestAllTime };
@@ -626,11 +629,17 @@ app.whenReady().then(async () => {
     }
   );
 
-  const serverBootPromise = serverManager.start({
-    port: settings.port,
-    cliPathOverride: settings.cliPathOverride,
-    proxyRotator: getEffectiveProxyRotator(),
-  });
+  const serverBootPromise = (async () => {
+    const existingWarp = await warpTunnel.restoreIfRunning();
+    if (existingWarp && existingWarp.ok) {
+      activeBuiltInWarpUrl = existingWarp.httpUrl;
+    }
+    return serverManager.start({
+      port: settings.port,
+      cliPathOverride: settings.cliPathOverride,
+      proxyRotator: getEffectiveProxyRotator(),
+    });
+  })();
   createWindow();
   configureAutoRotateTimer();
   void resolveAndSendStartupStream();
@@ -644,7 +653,7 @@ app.whenReady().then(async () => {
   }, 30000);
 });
 
-app.on("before-quit", async (ev) => {
+app.on("before-quit", () => {
   if (autoRotateTimer) {
     clearInterval(autoRotateTimer);
     autoRotateTimer = null;
@@ -653,13 +662,7 @@ app.on("before-quit", async (ev) => {
     clearInterval(tokenStatsTimer);
     tokenStatsTimer = null;
   }
-  if (warpTunnel.child) {
-    ev.preventDefault();
-    await serverManager.stop(true);
-    await warpTunnel.stop();
-    app.quit();
-    return;
-  }
+  warpTunnel.detachForQuit();
   serverManager.detachForQuit();
 });
 

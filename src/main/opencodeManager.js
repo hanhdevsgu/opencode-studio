@@ -237,6 +237,7 @@ class OpenCodeServerManager {
       const meta = readWarmMeta();
       const metaMatches =
         meta &&
+        !/^socks/i.test(String(meta.proxyUrl || "")) &&
         Number(meta.port) === this.port &&
         Boolean(meta.agentsIsolated) === agentsIsolated &&
         String(meta.proxyUrl || "") === activeProxyUrl;
