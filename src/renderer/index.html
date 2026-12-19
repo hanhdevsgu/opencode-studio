@@ -1,0 +1,219 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta
+      http-equiv="Content-Security-Policy"
+      content="default-src 'self'; style-src 'self' 'unsafe-inline'; script-src 'self'; frame-src http://127.0.0.1:*; child-src http://127.0.0.1:*;"
+    />
+    <title>OpenCode Studio</title>
+    <link rel="stylesheet" href="styles.css" />
+  </head>
+  <body>
+    <div class="ambient-bg" aria-hidden="true">
+      <div class="orb orb-1"></div>
+      <div class="orb orb-2"></div>
+      <div class="orb orb-3"></div>
+    </div>
+
+    <div class="app-shell">
+      <aside class="sidebar glass">
+        <div class="brand">
+          <div class="brand-logo">OC</div>
+          <div>
+            <div class="brand-name">OpenCode Studio</div>
+            <div class="brand-sub">Isolated + IP Rotator</div>
+          </div>
+        </div>
+
+        <nav class="nav">
+          <button class="nav-btn active" data-tab="workspace">Workspace</button>
+          <button class="nav-btn" data-tab="rotator">IP &amp; Proxy Rotator</button>
+          <button class="nav-btn" data-tab="profile">Config &amp; AGENTS.md</button>
+          <button class="nav-btn" data-tab="logs">Server Logs</button>
+        </nav>
+
+        <div class="status-stack">
+          <div class="status-card">
+            <div class="status-label">Server</div>
+            <div class="status-row">
+              <span id="serverDot" class="dot"></span>
+              <span id="serverStatusText">Stopped</span>
+            </div>
+            <div id="serverUrlText" class="status-meta">http://127.0.0.1:28900</div>
+          </div>
+
+          <div class="status-card">
+            <div class="status-label">Active Proxy / IP</div>
+            <div id="activeProxyText" class="status-value">Direct (No Proxy)</div>
+            <div id="publicIpText" class="status-meta">IP: Not checked</div>
+          </div>
+
+          <div class="quick-actions">
+            <button id="btnQuickRotate" class="btn btn-accent">Rotate IP</button>
+            <button id="btnRestartServer" class="btn btn-ghost">Restart Server</button>
+          </div>
+        </div>
+      </aside>
+
+      <main class="main-area">
+        <section id="tab-workspace" class="tab-panel active">
+          <header class="panel-header glass">
+            <div>
+              <h1>OpenCode Web Workspace</h1>
+              <p id="cliPathLabel" class="muted">Resolving opencode-cli...</p>
+            </div>
+            <div class="header-actions">
+              <button id="btnReloadWebview" class="btn btn-ghost">Reload UI</button>
+              <button id="btnOpenBrowser" class="btn btn-primary">Open in Browser</button>
+            </div>
+          </header>
+
+          <div class="webview-wrap glass">
+            <div id="webviewPlaceholder" class="webview-placeholder">
+              <div class="spinner"></div>
+              <div id="placeholderText">Starting local OpenCode server...</div>
+            </div>
+            <webview id="opencodeWebview" class="webview hidden" allowpopups></webview>
+          </div>
+        </section>
+
+        <section id="tab-rotator" class="tab-panel">
+          <header class="panel-header glass">
+            <div>
+              <h1>IP &amp; Proxy Rotator</h1>
+              <p class="muted">Rotate HTTP/SOCKS5 proxies or Cloudflare WARP for your isolated OpenCode server.</p>
+            </div>
+            <div class="header-actions">
+              <button id="btnCheckIp" class="btn btn-ghost">Check Public IP</button>
+              <button id="btnProbeProxies" class="btn btn-ghost">Ping Proxies</button>
+              <button id="btnRotateNow" class="btn btn-accent">Rotate Proxy Now</button>
+            </div>
+          </header>
+
+          <div class="grid-two">
+            <div class="card glass">
+              <h2>Proxy Pool Settings</h2>
+              <label class="toggle-row">
+                <input type="checkbox" id="chkProxyEnabled" />
+                <span>Enable Proxy Routing for OpenCode</span>
+              </label>
+
+              <div class="field-row">
+                <label class="field">
+                  <span>Rotation Mode</span>
+                  <select id="selRotationMode">
+                    <option value="round-robin">Round-Robin</option>
+                    <option value="random">Random</option>
+                  </select>
+                </label>
+
+                <label class="field">
+                  <span>Auto-Rotate (sec, 0 = off)</span>
+                  <input type="number" id="inpAutoRotate" min="0" step="10" value="0" />
+                </label>
+              </div>
+
+              <label class="field">
+                <span>Proxy List (one per line: http://, socks5://, user:pass@host:port)</span>
+                <textarea id="txtProxies" rows="9" placeholder="http://127.0.0.1:8080&#10;socks5://127.0.0.1:1080"></textarea>
+              </label>
+
+              <div class="card-actions">
+                <button id="btnSaveRotator" class="btn btn-primary">Save &amp; Apply</button>
+                <span id="rotatorSaveMsg" class="muted"></span>
+              </div>
+            </div>
+
+            <div class="card glass">
+              <h2>Cloudflare WARP &amp; Probe Results</h2>
+              <div class="warp-box">
+                <div>
+                  <div class="status-label">WARP CLI Status</div>
+                  <div id="warpStatusText" class="status-meta">Not checked</div>
+                </div>
+                <div class="header-actions">
+                  <button id="btnWarpStatus" class="btn btn-ghost">Status</button>
+                  <button id="btnWarpRotate" class="btn btn-accent">Reconnect WARP</button>
+                </div>
+              </div>
+
+              <h3>Proxy Health</h3>
+              <div id="probeResults" class="probe-list">
+                <div class="muted">Click "Ping Proxies" to test TCP latency.</div>
+              </div>
+            </div>
+          </div>
+        </section>
+
+        <section id="tab-profile" class="tab-panel">
+          <header class="panel-header glass">
+            <div>
+              <h1>Isolated Profile &amp; AGENTS.md</h1>
+              <p id="profileDirLabel" class="muted"></p>
+            </div>
+            <div class="header-actions">
+              <button id="btnSaveAndRestart" class="btn btn-primary">Save All &amp; Restart</button>
+            </div>
+          </header>
+
+          <div class="grid-two">
+            <div class="card glass">
+              <h2>Server &amp; CLI Binary</h2>
+              <div class="field-row">
+                <label class="field">
+                  <span>Server Port</span>
+                  <input type="number" id="inpPort" min="1024" max="65535" value="28900" />
+                </label>
+                <label class="field">
+                  <span>opencode-cli.exe Override (optional)</span>
+                  <div class="input-with-btn">
+                    <input type="text" id="inpCliPath" placeholder="Auto-detect" />
+                    <button id="btnPickCli" class="btn btn-ghost">Browse</button>
+                  </div>
+                </label>
+              </div>
+
+              <label class="field">
+                <span>opencode.json</span>
+                <textarea id="txtOpenCodeConfig" rows="12" spellcheck="false"></textarea>
+              </label>
+              <div class="card-actions">
+                <button id="btnSaveConfig" class="btn btn-primary">Save opencode.json</button>
+                <span id="configSaveMsg" class="muted"></span>
+              </div>
+            </div>
+
+            <div class="card glass">
+              <h2>Global AGENTS.md (This App Only)</h2>
+              <label class="field">
+                <span>Instructions loaded only for OpenCode Studio</span>
+                <textarea id="txtAgentsMd" rows="16" spellcheck="false" placeholder="Optional AGENTS.md instructions..."></textarea>
+              </label>
+              <div class="card-actions">
+                <button id="btnSaveAgents" class="btn btn-primary">Save AGENTS.md</button>
+                <span id="agentsSaveMsg" class="muted"></span>
+              </div>
+            </div>
+          </div>
+        </section>
+
+        <section id="tab-logs" class="tab-panel">
+          <header class="panel-header glass">
+            <div>
+              <h1>Live Server Logs</h1>
+              <p class="muted">Output from the isolated opencode-cli process.</p>
+            </div>
+            <div class="header-actions">
+              <button id="btnClearLogs" class="btn btn-ghost">Clear</button>
+            </div>
+          </header>
+          <pre id="logOutput" class="log-box glass"></pre>
+        </section>
+      </main>
+    </div>
+
+    <script src="renderer.js"></script>
+  </body>
+</html>

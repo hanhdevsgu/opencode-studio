@@ -1,0 +1,243 @@
+const { app, BrowserWindow, dialog, ipcMain, shell } = require("electron");
+const path = require("node:path");
+const {
+  ProxyRotator,
+  checkPublicIp,
+  getWarpStatus,
+  maskProxyUrl,
+  parseProxyList,
+  probeProxyTcp,
+  rotateWarp,
+} = require("./ipRotator");
+const { OpenCodeServerManager } = require("./opencodeManager");
+const {
+  OPENCODE_CONFIG_DIR,
+  PROFILE_ROOT,
+  readAgentsMdText,
+  readOpenCodeConfigText,
+  readStudioSettings,
+  writeAgentsMdText,
+  writeOpenCodeConfigText,
+  writeStudioSettings,
+} = require("./profileManager");
+
+let mainWindow = null;
+let autoRotateTimer = null;
+const logBuffer = [];
+const MAX_LOGS = 400;
+
+let settings = readStudioSettings();
+const rotator = new ProxyRotator(parseProxyList(settings.proxiesRaw).valid);
+rotator.setEnabled(settings.proxyEnabled);
+rotator.setMode(settings.rotationMode);
+
+function pushLog(line) {
+  logBuffer.push(line);
+  if (logBuffer.length > MAX_LOGS) {
+    logBuffer.splice(0, logBuffer.length - MAX_LOGS);
+  }
+  if (mainWindow && !mainWindow.isDestroyed()) {
+    mainWindow.webContents.send("studio:log", line);
+  }
+}
+
+const serverManager = new OpenCodeServerManager({
+  onStatus: (status) => {
+    if (mainWindow && !mainWindow.isDestroyed()) {
+      mainWindow.webContents.send("studio:serverStatus", status);
+    }
+  },
+  onLog: pushLog,
+});
+
+function broadcastProxyState() {
+  if (mainWindow && !mainWindow.isDestroyed()) {
+    mainWindow.webContents.send("studio:proxyState", rotator.getState());
+  }
+}
+
+function configureAutoRotateTimer() {
+  if (autoRotateTimer) {
+    clearInterval(autoRotateTimer);
+    autoRotateTimer = null;
+  }
+  const sec = Number(settings.autoRotateSeconds) || 0;
+  if (sec > 0 && settings.proxyEnabled && rotator.proxies.length > 1) {
+    autoRotateTimer = setInterval(async () => {
+      const next = rotator.rotate();
+      pushLog(`[rotator] auto-rotated to ${maskProxyUrl(next)}`);
+      broadcastProxyState();
+      await serverManager.start({
+        port: settings.port,
+        cliPathOverride: settings.cliPathOverride,
+        proxyRotator: rotator,
+      });
+    }, sec * 1000);
+  }
+}
+
+function createWindow() {
+  mainWindow = new BrowserWindow({
+    width: 1400,
+    height: 900,
+    minWidth: 1080,
+    minHeight: 720,
+    backgroundColor: "#070b14",
+    title: "OpenCode Studio",
+    webPreferences: {
+      preload: path.join(__dirname, "preload.js"),
+      contextIsolation: true,
+      nodeIntegration: false,
+      webviewTag: true,
+    },
+  });
+
+  mainWindow.setMenuBarVisibility(false);
+  mainWindow.loadFile(path.join(__dirname, "..", "renderer", "index.html"));
+}
+
+ipcMain.handle("studio:getBootstrap", async () => ({
+  settings,
+  proxyState: rotator.getState(),
+  serverStatus: {
+    status: serverManager.status,
+    port: serverManager.port,
+    url: `http://127.0.0.1:${serverManager.port}`,
+    cliPath: serverManager.cliPath,
+    lastError: serverManager.lastError,
+  },
+  profileRoot: PROFILE_ROOT,
+  configDir: OPENCODE_CONFIG_DIR,
+  opencodeConfigText: readOpenCodeConfigText(),
+  agentsMdText: readAgentsMdText(),
+  logs: [...logBuffer],
+}));
+
+ipcMain.handle("studio:startServer", async () =>
+  serverManager.start({
+    port: settings.port,
+    cliPathOverride: settings.cliPathOverride,
+    proxyRotator: rotator,
+  })
+);
+
+ipcMain.handle("studio:stopServer", async () => {
+  await serverManager.stop();
+  return true;
+});
+
+ipcMain.handle("studio:restartServer", async () =>
+  serverManager.start({
+    port: settings.port,
+    cliPathOverride: settings.cliPathOverride,
+    proxyRotator: rotator,
+  })
+);
+
+ipcMain.handle("studio:saveSettings", async (_ev, next) => {
+  const parsed = parseProxyList(next.proxiesRaw || "");
+  settings = writeStudioSettings({
+    ...settings,
+    ...next,
+    port: Math.min(65535, Math.max(1024, Number(next.port) || 28900)),
+    autoRotateSeconds: Math.max(0, Number(next.autoRotateSeconds) || 0),
+  });
+  rotator.setProxies(parsed.valid);
+  rotator.setEnabled(settings.proxyEnabled);
+  rotator.setMode(settings.rotationMode);
+  configureAutoRotateTimer();
+  broadcastProxyState();
+  return {
+    settings,
+    proxyState: rotator.getState(),
+    invalidProxies: parsed.invalid,
+  };
+});
+
+ipcMain.handle("studio:rotateProxy", async () => {
+  const next = rotator.rotate();
+  broadcastProxyState();
+  if (next && settings.proxyEnabled) {
+    pushLog(`[rotator] switched active proxy to ${maskProxyUrl(next)}`);
+    await serverManager.start({
+      port: settings.port,
+      cliPathOverride: settings.cliPathOverride,
+      proxyRotator: rotator,
+    });
+  }
+  return rotator.getState();
+});
+
+ipcMain.handle("studio:probeProxies", async () => {
+  const results = await Promise.all(
+    rotator.proxies.map(async (proxyUrl) => ({
+      proxy: maskProxyUrl(proxyUrl),
+      ...(await probeProxyTcp(proxyUrl)),
+    }))
+  );
+  return results;
+});
+
+ipcMain.handle("studio:checkPublicIp", async () => checkPublicIp());
+ipcMain.handle("studio:getWarpStatus", async () => getWarpStatus());
+
+ipcMain.handle("studio:rotateWarp", async () => {
+  const res = await rotateWarp();
+  pushLog(`[warp] ${res.output}`);
+  return res;
+});
+
+ipcMain.handle("studio:saveOpenCodeConfig", async (_ev, text) => {
+  writeOpenCodeConfigText(text);
+  pushLog("[studio] saved opencode.json");
+  return true;
+});
+
+ipcMain.handle("studio:saveAgentsMd", async (_ev, text) => {
+  writeAgentsMdText(text);
+  pushLog("[studio] saved AGENTS.md");
+  return true;
+});
+
+ipcMain.handle("studio:openExternalUrl", async (_ev, url) => {
+  await shell.openExternal(url);
+  return true;
+});
+
+ipcMain.handle("studio:pickCliPath", async () => {
+  const res = await dialog.showOpenDialog(mainWindow, {
+    title: "Select opencode-cli.exe",
+    filters: [{ name: "Executable", extensions: ["exe", "cmd"] }],
+    properties: ["openFile"],
+  });
+  if (res.canceled || !res.filePaths.length) return null;
+  return res.filePaths[0];
+});
+
+app.whenReady().then(async () => {
+  createWindow();
+  configureAutoRotateTimer();
+  await serverManager.start({
+    port: settings.port,
+    cliPathOverride: settings.cliPathOverride,
+    proxyRotator: rotator,
+  });
+});
+
+app.on("before-quit", async (ev) => {
+  if (autoRotateTimer) {
+    clearInterval(autoRotateTimer);
+    autoRotateTimer = null;
+  }
+  if (serverManager.child) {
+    ev.preventDefault();
+    await serverManager.stop();
+    app.quit();
+  }
+});
+
+app.on("window-all-closed", () => {
+  if (process.platform !== "darwin") {
+    app.quit();
+  }
+});
