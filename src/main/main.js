@@ -47,6 +47,7 @@ const { WarpTunnelManager } = require("./warpTunnel");
 const { UrnetworkManager, LocalProxyRelay, probeHttpConnect } = require("./urnetwork");
 const { PublicProxyPool, verifyProxyForOpenCode } = require("./publicProxyPool");
 const { PsiphonManager } = require("./psiphonTunnel");
+const { TorManager } = require("./torTunnel");
 const { checkGitAutoUpdate } = require("./gitAutoUpdate");
 
 let mainWindow = null;
@@ -86,6 +87,10 @@ const psiphon = new PsiphonManager({
   binDir: path.join(PROFILE_ROOT, "bin"),
   port: 41892,
   log: (line) => pushLog(line),
+});
+const torTunnel = new TorManager({
+  dataDir: path.join(PROFILE_ROOT, "tor-data"),
+  onLog: (line) => pushLog(line),
 });
 const localRelay = new LocalProxyRelay((line) => pushLog(line));
 
@@ -260,6 +265,20 @@ async function performRotationByStrategy() {
       return details.join(" | ");
     }
     if (!urRes.ok) pushLog(`[urnetwork] fallback (${urRes.reason})`);
+
+    // 3b. Tor multi-circuit exit rotation (NEWNYM).
+    if (torTunnel.isAvailable()) {
+      if (activeBuiltInWarpUrl && activeBuiltInWarpUrl.includes("127.0.0.1:19050") && torTunnel.currentIp) {
+        torTunnel.markBurned(torTunnel.currentIp);
+      }
+      const torRes = await torTunnel.rotate({ maxAttempts: 5 });
+      if (torRes.ok && (await verifyAndAttachUpstream(torRes.socksUrl, `tor -> ${torRes.exitIp}`))) {
+        await psiphon.stop();
+        details.push(`tor -> ${torRes.exitIp}`);
+        return details.join(" | ");
+      }
+      if (!torRes.ok) pushLog(`[tor] fallback (${torRes.reason})`);
+    }
 
     // 4. Scan fresh HTTP/HTTPS/SOCKS5/SOCKS4 proxies in parallel.
     const scanned = await publicProxyPool.popCleanProxy({ maxBatches: 2, verifyOnPop: true });
@@ -977,6 +996,7 @@ app.on("before-quit", () => {
     tokenStatsTimer = null;
   }
   localRelay.stop();
+  void torTunnel.stop();
   void psiphon.stop();
   void urnetwork.stop();
   warpTunnel.detachForQuit();
