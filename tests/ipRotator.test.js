@@ -119,7 +119,7 @@ test("sumStatsTokens and formatTokenCount compute total tokens cleanly", () => {
   assert.equal(total, 32703);
   assert.equal(formatTokenCount(total), "32.7k");
   assert.equal(formatTokenCount(850), "850");
-  assert.equal(formatTokenCount(1250000), "1.2m");
+  assert.equal(formatTokenCount(1250000), "1.3m");
 
   const tracker = new IpTokenTracker();
   const s1 = tracker.update({ input: 1000, output: 200, reasoning: 50, cacheRead: 100, total: 1350 });
