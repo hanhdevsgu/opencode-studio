@@ -231,14 +231,6 @@ function resolveBgVideoUrl() {
 ipcMain.handle("studio:getBootstrap", async () => {
   const bgVideoUrl = resolveBgVideoUrl();
   const youtubeVideoId = settings.youtubeVideoId || "";
-  let streamUrls = null;
-  if (!bgVideoUrl && youtubeVideoId) {
-    const ytUrl = settings.lastYoutubeUrl || `https://www.youtube.com/watch?v=${youtubeVideoId}`;
-    const resolved = await resolveYouTubeStreamUrls(ytUrl);
-    if (resolved.ok) {
-      streamUrls = { videoUrl: resolved.videoUrl, audioUrl: resolved.audioUrl };
-    }
-  }
   return {
     settings,
     proxyState: rotator.getState(),
@@ -256,11 +248,25 @@ ipcMain.handle("studio:getBootstrap", async () => {
     configDir: OPENCODE_CONFIG_DIR,
     bgVideoUrl,
     youtubeVideoId,
-    streamUrls,
     opencodeConfigText: readOpenCodeConfigText(),
     agentsMdText: readAgentsMdText(),
   };
 });
+
+async function resolveAndSendStartupStream() {
+  if (resolveBgVideoUrl() || !settings.youtubeVideoId || settings.videoEnabled === false) {
+    return;
+  }
+  const ytUrl = settings.lastYoutubeUrl || `https://www.youtube.com/watch?v=${settings.youtubeVideoId}`;
+  const resolved = await resolveYouTubeStreamUrls(ytUrl);
+  if (resolved.ok && mainWindow && !mainWindow.isDestroyed()) {
+    mainWindow.webContents.send("studio:streamReady", {
+      videoId: settings.youtubeVideoId,
+      streamUrls: { videoUrl: resolved.videoUrl, audioUrl: resolved.audioUrl },
+      resumeSec: Math.max(0, Number(settings.videoTime) || 0),
+    });
+  }
+}
 
 ipcMain.handle("studio:startServer", async () =>
   serverManager.start({
@@ -455,6 +461,7 @@ app.whenReady().then(async () => {
   });
   void refreshAndBroadcastIp();
   void refreshAndBroadcastTokenStats();
+  void resolveAndSendStartupStream();
   tokenStatsTimer = setInterval(() => {
     void refreshAndBroadcastTokenStats();
   }, 10000);

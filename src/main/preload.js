@@ -23,6 +23,7 @@ contextBridge.exposeInMainWorld("studioApi", {
   onProxyState: (cb) => ipcRenderer.on("studio:proxyState", (_ev, data) => cb(data)),
   onIpUpdated: (cb) => ipcRenderer.on("studio:ipUpdated", (_ev, data) => cb(data)),
   onTokenStats: (cb) => ipcRenderer.on("studio:tokenStats", (_ev, data) => cb(data)),
+  onStreamReady: (cb) => ipcRenderer.on("studio:streamReady", (_ev, data) => cb(data)),
   onVideoProgress: (cb) => ipcRenderer.on("studio:videoProgress", (_ev, msg) => cb(msg)),
   onAutoRotated: (cb) => ipcRenderer.on("studio:autoRotated", (_ev, data) => cb(data)),
   onLog: (cb) => ipcRenderer.on("studio:log", (_ev, line) => cb(line)),

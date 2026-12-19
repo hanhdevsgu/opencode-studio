@@ -147,6 +147,10 @@ bgVideo.addEventListener("loadedmetadata", () => {
   }
   pendingResumeTime = 0;
   updateVideoTimeDisplay();
+  if (videoEnabledState) {
+    bgVideo.play().catch(() => {});
+    if (hasSeparateAudio && bgAudio.src) bgAudio.play().catch(() => {});
+  }
 });
 bgVideo.addEventListener("seeked", () => {
   syncAudioToVideo(true);
@@ -480,6 +484,13 @@ window.addEventListener("keydown", (ev) => {
 
 window.studioApi.onServerStatus(renderServerStatus);
 window.studioApi.onTokenStats(renderTokenStats);
+window.studioApi.onStreamReady((payload) => {
+  if (payload && payload.streamUrls && payload.streamUrls.videoUrl) {
+    videoEnabledState = true;
+    playDirectStreams(payload.streamUrls, payload.resumeSec || 0);
+    videoProgressText.textContent = `Đang phát trực tiếp 1080p (${payload.videoId}).`;
+  }
+});
 window.studioApi.onAutoRotated(() => {
   loadedWebviewUrl = "";
 });
@@ -619,11 +630,9 @@ rngVolume.addEventListener("input", () => {
     hasSeparateAudio = false;
     pendingResumeTime = resumeSec;
     bgVideo.src = boot.bgVideoUrl;
-  } else if (boot.streamUrls && boot.streamUrls.videoUrl) {
-    playDirectStreams(boot.streamUrls, resumeSec);
   } else if (boot.youtubeVideoId) {
     activeMediaMode = "youtube";
-    mountYouTubePlayer(boot.youtubeVideoId, resumeSec);
+    videoProgressText.textContent = `Đang kết nối luồng YouTube (${boot.youtubeVideoId})...`;
   } else {
     activeMediaMode = "none";
   }
