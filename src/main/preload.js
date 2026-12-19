@@ -18,6 +18,7 @@ contextBridge.exposeInMainWorld("studioApi", {
   pickCliPath: () => ipcRenderer.invoke("studio:pickCliPath"),
   onServerStatus: (cb) => ipcRenderer.on("studio:serverStatus", (_ev, data) => cb(data)),
   onProxyState: (cb) => ipcRenderer.on("studio:proxyState", (_ev, data) => cb(data)),
+  onIpUpdated: (cb) => ipcRenderer.on("studio:ipUpdated", (_ev, data) => cb(data)),
   onAutoRotated: (cb) => ipcRenderer.on("studio:autoRotated", (_ev, data) => cb(data)),
   onLog: (cb) => ipcRenderer.on("studio:log", (_ev, line) => cb(line)),
 });

@@ -1,7 +1,8 @@
+const hudPill = document.getElementById("hudPill");
 const serverDot = document.getElementById("serverDot");
 const serverStatusText = document.getElementById("serverStatusText");
 const cliPathLabel = document.getElementById("cliPathLabel");
-const activeProxyBadge = document.getElementById("activeProxyBadge");
+const pillIpText = document.getElementById("pillIpText");
 const publicIpText = document.getElementById("publicIpText");
 
 const webview = document.getElementById("opencodeWebview");
@@ -22,18 +23,24 @@ const profileDirLabel = document.getElementById("profileDirLabel");
 const inpPort = document.getElementById("inpPort");
 const inpCliPath = document.getElementById("inpCliPath");
 const txtOpenCodeConfig = document.getElementById("txtOpenCodeConfig");
+const advancedSaveMsg = document.getElementById("advancedSaveMsg");
 const txtAgentsMd = document.getElementById("txtAgentsMd");
 const agentsSaveMsg = document.getElementById("agentsSaveMsg");
 const chkAgentsEnabled = document.getElementById("chkAgentsEnabled");
 const chkAgentsQuick = document.getElementById("chkAgentsQuick");
 const agentsToggleLabel = document.getElementById("agentsToggleLabel");
+
 const logOutput = document.getElementById("logOutput");
+const inpLogFilter = document.getElementById("inpLogFilter");
+const chkLogAutoScroll = document.getElementById("chkLogAutoScroll");
 
 let currentServerUrl = "http://127.0.0.1:28900";
 let loadedWebviewUrl = "";
+const allLogs = [];
 
 function openModal(id) {
   document.getElementById(id).classList.remove("hidden");
+  if (id === "modalLogs") renderLogs();
 }
 
 function closeModal(id) {
@@ -87,13 +94,13 @@ function renderServerStatus(st) {
   }
 }
 
-function renderProxyState(state) {
-  if (state.enabled && state.activeProxyMasked) {
-    activeProxyBadge.textContent = `Proxy ${state.activeIndex + 1}/${state.count}`;
-  } else if (selAutoRotateStrategy.value === "warp") {
-    activeProxyBadge.textContent = chkAutoRotateOnLimit.checked ? "WARP Auto" : "WARP";
-  } else {
-    activeProxyBadge.textContent = "Direct IP";
+function renderIpBadge(res) {
+  if (res && res.ok && res.ip) {
+    pillIpText.textContent = `IP: ${res.ip}`;
+    publicIpText.textContent = `Public IP: ${res.ip}`;
+  } else if (res && res.error) {
+    pillIpText.textContent = "IP: Offline";
+    publicIpText.textContent = `IP check failed: ${res.error}`;
   }
 }
 
@@ -103,9 +110,41 @@ function syncAgentsToggleUi(enabled) {
   agentsToggleLabel.textContent = enabled ? "ON" : "OFF";
 }
 
+function classifyLogLine(line) {
+  if (/error|fail|403|429|FreeTierError/i.test(line)) return "is-error";
+  if (/\[auto-rotate\]|\[warp\]|\[rotator\]/i.test(line)) return "is-rotate";
+  if (/\[studio\]|\[ui\]/i.test(line)) return "is-studio";
+  return "";
+}
+
+function renderLogs() {
+  const filter = inpLogFilter.value.trim().toLowerCase();
+  const visible = filter
+    ? allLogs.filter((line) => line.toLowerCase().includes(filter))
+    : allLogs;
+
+  logOutput.innerHTML = "";
+  const frag = document.createDocumentFragment();
+  for (const line of visible) {
+    const div = document.createElement("div");
+    div.className = `log-line ${classifyLogLine(line)}`.trim();
+    div.textContent = line;
+    frag.appendChild(div);
+  }
+  logOutput.appendChild(frag);
+  if (chkLogAutoScroll.checked) {
+    logOutput.scrollTop = logOutput.scrollHeight;
+  }
+}
+
 function appendLog(line) {
-  logOutput.textContent += `${line}\n`;
-  logOutput.scrollTop = logOutput.scrollHeight;
+  allLogs.push(line);
+  if (allLogs.length > 500) {
+    allLogs.splice(0, allLogs.length - 500);
+  }
+  if (!document.getElementById("modalLogs").classList.contains("hidden")) {
+    renderLogs();
+  }
 }
 
 async function saveRotatorSettings() {
@@ -119,10 +158,9 @@ async function saveRotatorSettings() {
     port: Number(inpPort.value) || 28900,
     cliPathOverride: inpCliPath.value.trim(),
   });
-  renderProxyState(res.proxyState);
   rotatorSaveMsg.textContent = res.invalidProxies.length
-    ? `Saved (${res.invalidProxies.length} invalid skipped)`
-    : "Saved";
+    ? `Đã lưu (bỏ qua ${res.invalidProxies.length} proxy lỗi)`
+    : "Đã lưu";
   return res;
 }
 
@@ -133,27 +171,32 @@ async function applyAgentsToggle(enabled, restart = true) {
     enabled,
   });
   agentsSaveMsg.textContent = res.active
-    ? "AGENTS.md ON"
+    ? "AGENTS.md đang BẬT"
     : enabled
-      ? "Toggle ON (empty)"
-      : "AGENTS.md OFF (draft kept)";
+      ? "Đang BẬT (ô trống)"
+      : "AGENTS.md đang TẮT (giữ nháp)";
   if (restart) {
     loadedWebviewUrl = "";
     await window.studioApi.restartServer();
   }
 }
 
-document.getElementById("btnQuickRotate").addEventListener("click", async () => {
-  loadedWebviewUrl = "";
-  const state = await window.studioApi.rotateProxy();
-  renderProxyState(state);
-});
+async function triggerManualRotate() {
+  hudPill.classList.add("rotating");
+  pillIpText.textContent = "IP: Rotating...";
+  try {
+    loadedWebviewUrl = "";
+    await window.studioApi.rotateProxy();
+  } finally {
+    hudPill.classList.remove("rotating");
+  }
+}
+
+document.getElementById("btnQuickRotate").addEventListener("click", triggerManualRotate);
 
 document.getElementById("btnRotateNowModal").addEventListener("click", async () => {
   await saveRotatorSettings();
-  loadedWebviewUrl = "";
-  const state = await window.studioApi.rotateProxy();
-  renderProxyState(state);
+  await triggerManualRotate();
 });
 
 document.getElementById("btnSaveRotator").addEventListener("click", async () => {
@@ -163,17 +206,17 @@ document.getElementById("btnSaveRotator").addEventListener("click", async () => 
 });
 
 document.getElementById("btnCheckIp").addEventListener("click", async () => {
-  publicIpText.textContent = "Public IP: Checking...";
+  pillIpText.textContent = "IP: Checking...";
   const res = await window.studioApi.checkPublicIp();
-  publicIpText.textContent = res.ok ? `Public IP: ${res.ip}` : `IP check failed (${res.error})`;
+  renderIpBadge(res);
 });
 
 document.getElementById("btnProbeProxies").addEventListener("click", async () => {
   await saveRotatorSettings();
-  probeResults.innerHTML = `<div class="muted">Testing TCP latency...</div>`;
+  probeResults.innerHTML = `<div class="muted">Đang kiểm tra độ trễ TCP...</div>`;
   const list = await window.studioApi.probeProxies();
   if (!list.length) {
-    probeResults.innerHTML = `<div class="muted">No valid proxies in list.</div>`;
+    probeResults.innerHTML = `<div class="muted">Chưa có proxy hợp lệ nào.</div>`;
     return;
   }
   probeResults.innerHTML = list
@@ -190,15 +233,20 @@ document.getElementById("btnProbeProxies").addEventListener("click", async () =>
 });
 
 document.getElementById("btnWarpStatus").addEventListener("click", async () => {
-  warpStatusText.textContent = "Checking...";
+  warpStatusText.textContent = "Đang kiểm tra...";
   const res = await window.studioApi.getWarpStatus();
   warpStatusText.textContent = res.output;
 });
 
 document.getElementById("btnWarpRotate").addEventListener("click", async () => {
-  warpStatusText.textContent = "Rotating WARP...";
-  const res = await window.studioApi.rotateWarp();
-  warpStatusText.textContent = res.output;
+  hudPill.classList.add("rotating");
+  warpStatusText.textContent = "Đang xoay WARP...";
+  try {
+    const res = await window.studioApi.rotateWarp();
+    warpStatusText.textContent = res.output;
+  } finally {
+    hudPill.classList.remove("rotating");
+  }
 });
 
 chkAgentsQuick.addEventListener("change", () => {
@@ -214,8 +262,18 @@ document.getElementById("btnLoadAgentsFile").addEventListener("click", async () 
   if (picked) {
     txtAgentsMd.value = picked.content;
     syncAgentsToggleUi(true);
-    agentsSaveMsg.textContent = `Loaded: ${picked.filePath}`;
+    agentsSaveMsg.textContent = `Đã nạp: ${picked.filePath}`;
   }
+});
+
+document.getElementById("btnClearAgents").addEventListener("click", () => {
+  txtAgentsMd.value = "";
+  agentsSaveMsg.textContent = "Đã xóa trắng ô nhập";
+});
+
+document.getElementById("btnSaveAgentsAll").addEventListener("click", async () => {
+  await applyAgentsToggle(chkAgentsEnabled.checked, true);
+  closeModal("modalAgents");
 });
 
 document.getElementById("btnPickCli").addEventListener("click", async () => {
@@ -223,15 +281,27 @@ document.getElementById("btnPickCli").addEventListener("click", async () => {
   if (picked) inpCliPath.value = picked;
 });
 
-document.getElementById("btnSaveAgentsAll").addEventListener("click", async () => {
+document.getElementById("btnSaveAdvanced").addEventListener("click", async () => {
   try {
     await window.studioApi.saveOpenCodeConfig(txtOpenCodeConfig.value);
     await saveRotatorSettings();
-    await applyAgentsToggle(chkAgentsEnabled.checked, true);
-    closeModal("modalAgents");
+    loadedWebviewUrl = "";
+    await window.studioApi.restartServer();
+    advancedSaveMsg.textContent = "Đã lưu & restart";
   } catch (err) {
-    agentsSaveMsg.textContent = `Invalid JSON: ${err.message}`;
+    advancedSaveMsg.textContent = `Lỗi JSON: ${err.message}`;
   }
+});
+
+inpLogFilter.addEventListener("input", renderLogs);
+
+document.getElementById("btnCopyLogs").addEventListener("click", async () => {
+  await navigator.clipboard.writeText(allLogs.join("\n"));
+});
+
+document.getElementById("btnClearLogs").addEventListener("click", () => {
+  allLogs.length = 0;
+  renderLogs();
 });
 
 document.getElementById("btnReloadWebview").addEventListener("click", () => {
@@ -248,7 +318,7 @@ document.getElementById("btnOpenBrowser").addEventListener("click", () => {
 });
 
 window.studioApi.onServerStatus(renderServerStatus);
-window.studioApi.onProxyState(renderProxyState);
+window.studioApi.onIpUpdated(renderIpBadge);
 window.studioApi.onAutoRotated((info) => {
   loadedWebviewUrl = "";
   appendLog(`[ui] auto-rotated (${info.summary})`);
@@ -268,11 +338,11 @@ window.studioApi.onLog(appendLog);
   txtOpenCodeConfig.value = boot.opencodeConfigText || "";
   txtAgentsMd.value = boot.agentsMdText || "";
   syncAgentsToggleUi(Boolean(boot.settings.agentsEnabled));
-  profileDirLabel.textContent = `Config Dir: ${boot.configDir}`;
+  profileDirLabel.textContent = boot.configDir;
 
   for (const line of boot.logs || []) {
-    appendLog(line);
+    allLogs.push(line);
   }
-  renderProxyState(boot.proxyState);
   renderServerStatus(boot.serverStatus);
+  void window.studioApi.checkPublicIp().then(renderIpBadge);
 })();

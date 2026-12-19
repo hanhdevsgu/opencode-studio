@@ -7,38 +7,72 @@
       http-equiv="Content-Security-Policy"
       content="default-src 'self'; style-src 'self' 'unsafe-inline'; script-src 'self'; frame-src http://127.0.0.1:*; child-src http://127.0.0.1:*;"
     />
-    <title>OpenCode</title>
+    <title>OpenCode Studio</title>
     <link rel="stylesheet" href="styles.css" />
   </head>
   <body>
     <!-- 100% Full-Screen Real OpenCode UI -->
     <main class="stage">
       <div id="webviewPlaceholder" class="webview-placeholder">
-        <div class="spinner"></div>
+        <div class="cat-loader" aria-hidden="true">
+          <svg class="kitty-svg kitty-big" viewBox="0 0 64 64">
+            <g class="kitty-body">
+              <path class="kitty-tail" d="M47 46 Q59 42 56 30" fill="none" stroke="#38bdf8" stroke-width="4" stroke-linecap="round" />
+              <ellipse cx="32" cy="44" rx="15" ry="12" fill="#1e293b" stroke="#38bdf8" stroke-width="2" />
+              <polygon points="18,24 22,10 30,20" fill="#1e293b" stroke="#38bdf8" stroke-width="2" />
+              <polygon points="46,24 42,10 34,20" fill="#1e293b" stroke="#38bdf8" stroke-width="2" />
+              <circle cx="32" cy="28" r="14" fill="#1e293b" stroke="#38bdf8" stroke-width="2" />
+              <g class="kitty-eyes">
+                <circle cx="26.5" cy="27" r="2.2" fill="#10b981" />
+                <circle cx="37.5" cy="27" r="2.2" fill="#10b981" />
+              </g>
+              <polygon points="30.5,31 33.5,31 32,33" fill="#f472b6" />
+              <path d="M29 34 Q32 36.5 35 34" fill="none" stroke="#94a3b8" stroke-width="1.5" stroke-linecap="round" />
+            </g>
+          </svg>
+        </div>
         <div id="placeholderText">Starting OpenCode server...</div>
       </div>
       <webview id="opencodeWebview" class="webview hidden" allowpopups></webview>
     </main>
 
-    <!-- Compact Integrated Control Pill (top-right, non-intrusive) -->
-    <div class="hud-pill glass" role="toolbar" aria-label="OpenCode Controls">
-      <button id="btnOpenLogs" class="pill-btn" title="Server Status & Logs">
+    <!-- Compact Animated HUD Pill (top-right, non-intrusive) -->
+    <div id="hudPill" class="hud-pill glass" role="toolbar" aria-label="OpenCode Controls">
+      <div class="kitty-badge" title="OpenCode Neko">
+        <svg class="kitty-svg" viewBox="0 0 64 64" aria-hidden="true">
+          <g class="kitty-body">
+            <path class="kitty-tail" d="M47 46 Q59 42 56 30" fill="none" stroke="#38bdf8" stroke-width="4.5" stroke-linecap="round" />
+            <polygon points="16,26 20,9 29,20" fill="#1e293b" stroke="#38bdf8" stroke-width="2.5" />
+            <polygon points="48,26 44,9 35,20" fill="#1e293b" stroke="#38bdf8" stroke-width="2.5" />
+            <circle cx="32" cy="31" r="16" fill="#1e293b" stroke="#38bdf8" stroke-width="2.5" />
+            <g class="kitty-eyes">
+              <circle cx="26" cy="30" r="2.5" fill="#10b981" />
+              <circle cx="38" cy="30" r="2.5" fill="#10b981" />
+            </g>
+            <polygon points="30.5,34.5 33.5,34.5 32,36.5" fill="#f472b6" />
+          </g>
+        </svg>
+      </div>
+
+      <button id="btnOpenLogs" class="pill-btn" title="Server Status & Live Logs">
         <span id="serverDot" class="dot"></span>
         <span id="serverStatusText">Starting</span>
       </button>
 
       <div class="pill-sep"></div>
 
-      <button id="btnQuickRotate" class="pill-btn accent" title="Rotate IP Now">
-        Rotate IP
+      <button id="btnOpenIpModal" class="pill-btn ip-pill" title="Current Public IP & WARP / Proxy Settings">
+        <span class="ip-dot"></span>
+        <span id="pillIpText">IP: Checking...</span>
       </button>
-      <button id="btnOpenIpModal" class="pill-btn" title="IP / WARP / Proxy Settings">
-        <span id="activeProxyBadge">WARP / IP</span>
+
+      <button id="btnQuickRotate" class="pill-btn accent" title="Rotate IP Now (WARP / Proxy)">
+        Rotate IP
       </button>
 
       <div class="pill-sep"></div>
 
-      <button id="btnOpenAgentsModal" class="pill-btn" title="Edit / Load AGENTS.md">
+      <button id="btnOpenAgentsModal" class="pill-btn" title="Paste / Edit AGENTS.md">
         AGENTS.md
       </button>
       <label class="switch" title="Enable / Disable Global AGENTS.md">
@@ -47,95 +81,78 @@
       </label>
     </div>
 
-    <!-- Modal: AGENTS.md & Config -->
+    <!-- Modal: Simple, Clean AGENTS.md Paste Box -->
     <div id="modalAgents" class="modal-backdrop hidden">
       <div class="modal glass">
         <header class="modal-header">
-          <div>
-            <h2>AGENTS.md (This App Only)</h2>
-            <p id="profileDirLabel" class="muted"></p>
+          <div class="modal-title-wrap">
+            <h2>AGENTS.md</h2>
+            <p class="muted">Paste nội dung hoặc nạp file .md / .txt — bật tắt bằng nút gạt.</p>
           </div>
           <div class="header-actions">
             <label class="switch-row">
-              <span id="agentsToggleLabel" class="muted">OFF</span>
+              <span id="agentsToggleLabel" class="badge-state">OFF</span>
               <span class="switch">
                 <input type="checkbox" id="chkAgentsEnabled" />
                 <span class="slider"></span>
               </span>
             </label>
-            <button class="btn btn-ghost modal-close" data-close="modalAgents">Close</button>
+            <button class="btn btn-ghost modal-close" data-close="modalAgents">Đóng</button>
           </div>
         </header>
 
         <div class="modal-body">
-          <label class="field">
-            <span>Paste or load .md / .txt (draft is preserved when toggled OFF)</span>
-            <textarea id="txtAgentsMd" rows="15" spellcheck="false" placeholder="Optional AGENTS.md instructions..."></textarea>
-          </label>
-
-          <details class="advanced-box">
-            <summary>Advanced: opencode.json &amp; Port</summary>
-            <div class="field-row" style="margin-top: 10px;">
-              <label class="field">
-                <span>Server Port</span>
-                <input type="number" id="inpPort" min="1024" max="65535" value="28900" />
-              </label>
-              <label class="field">
-                <span>opencode-cli.exe Override</span>
-                <div class="input-with-btn">
-                  <input type="text" id="inpCliPath" placeholder="Auto-detect" />
-                  <button id="btnPickCli" class="btn btn-ghost">Browse</button>
-                </div>
-              </label>
-            </div>
-            <label class="field" style="margin-top: 10px;">
-              <span>opencode.json</span>
-              <textarea id="txtOpenCodeConfig" rows="6" spellcheck="false"></textarea>
-            </label>
-          </details>
+          <textarea
+            id="txtAgentsMd"
+            class="agents-editor"
+            rows="18"
+            spellcheck="false"
+            placeholder="Paste nội dung AGENTS.md vào đây (tắt nút gạt vẫn giữ nguyên nội dung nháp)..."
+          ></textarea>
         </div>
 
         <footer class="modal-footer">
           <div class="header-actions">
-            <button id="btnLoadAgentsFile" class="btn btn-ghost">Load File...</button>
+            <button id="btnLoadAgentsFile" class="btn btn-ghost">Chọn File...</button>
+            <button id="btnClearAgents" class="btn btn-ghost">Xóa Trắng</button>
             <span id="agentsSaveMsg" class="muted"></span>
           </div>
-          <button id="btnSaveAgentsAll" class="btn btn-primary">Save &amp; Apply</button>
+          <button id="btnSaveAgentsAll" class="btn btn-primary">Lưu &amp; Áp Dụng</button>
         </footer>
       </div>
     </div>
 
-    <!-- Modal: IP / WARP / Proxy Rotator -->
+    <!-- Modal: Integrated WARP / Proxy IP Rotator -->
     <div id="modalIp" class="modal-backdrop hidden">
       <div class="modal glass">
         <header class="modal-header">
           <div>
-            <h2>IP &amp; WARP Rotator</h2>
-            <p id="publicIpText" class="muted">Public IP: Not checked</p>
+            <h2>WARP &amp; IP Rotator</h2>
+            <p id="publicIpText" class="muted">Public IP: Checking...</p>
           </div>
           <div class="header-actions">
             <button id="btnCheckIp" class="btn btn-ghost">Check IP</button>
-            <button class="btn btn-ghost modal-close" data-close="modalIp">Close</button>
+            <button class="btn btn-ghost modal-close" data-close="modalIp">Đóng</button>
           </div>
         </header>
 
         <div class="modal-body">
           <label class="toggle-row">
             <input type="checkbox" id="chkAutoRotateOnLimit" />
-            <span>Auto-Rotate IP on Rate Limit (429 / 403 / FreeTierError)</span>
+            <span>Tự động xoay IP khi hết hạn mức (429 / 403 / FreeTierError)</span>
           </label>
 
           <div class="field-row">
             <label class="field">
-              <span>Auto-Rotate Strategy</span>
+              <span>Chiến lược xoay IP</span>
               <select id="selAutoRotateStrategy">
-                <option value="warp">Cloudflare WARP (Auto Reconnect)</option>
+                <option value="warp">Cloudflare WARP (Tự ngắt &amp; kết nối lại)</option>
                 <option value="proxy">Proxy Pool (HTTP / SOCKS5)</option>
-                <option value="proxy-then-warp">Proxy Pool first, fallback to WARP</option>
+                <option value="proxy-then-warp">Ưu tiên Proxy Pool, hết thì dùng WARP</option>
               </select>
             </label>
             <label class="field">
-              <span>Scheduled Interval (sec, 0 = off)</span>
+              <span>Tự xoay định kỳ (giây, 0 = tắt)</span>
               <input type="number" id="inpAutoRotate" min="0" step="10" value="0" />
             </label>
           </div>
@@ -143,25 +160,25 @@
           <div class="warp-box">
             <div>
               <div class="status-label">Cloudflare WARP CLI</div>
-              <div id="warpStatusText" class="muted">Click Status to check</div>
+              <div id="warpStatusText" class="muted">Bấm Status để kiểm tra</div>
             </div>
             <div class="header-actions">
               <button id="btnWarpStatus" class="btn btn-ghost">Status</button>
-              <button id="btnWarpRotate" class="btn btn-accent">Rotate WARP Now</button>
+              <button id="btnWarpRotate" class="btn btn-accent">Xoay WARP Ngay</button>
             </div>
           </div>
 
           <label class="toggle-row">
             <input type="checkbox" id="chkProxyEnabled" />
-            <span>Enable HTTP / SOCKS5 Proxy Routing</span>
+            <span>Bật định tuyến qua Proxy HTTP / SOCKS5</span>
           </label>
 
           <div class="field-row">
             <label class="field">
-              <span>Proxy Rotation Mode</span>
+              <span>Kiểu xoay Proxy</span>
               <select id="selRotationMode">
-                <option value="round-robin">Round-Robin</option>
-                <option value="random">Random</option>
+                <option value="round-robin">Tuần tự (Round-Robin)</option>
+                <option value="random">Ngẫu nhiên (Random)</option>
               </select>
             </label>
             <div class="field" style="justify-content: flex-end;">
@@ -170,7 +187,7 @@
           </div>
 
           <label class="field">
-            <span>Proxy List (one per line: http://, socks5://, user:pass@host:port)</span>
+            <span>Danh sách Proxy (mỗi dòng 1 proxy: http://, socks5://, user:pass@host:port)</span>
             <textarea id="txtProxies" rows="5" placeholder="http://127.0.0.1:8080&#10;socks5://127.0.0.1:1080"></textarea>
           </label>
 
@@ -180,16 +197,16 @@
         <footer class="modal-footer">
           <span id="rotatorSaveMsg" class="muted"></span>
           <div class="header-actions">
-            <button id="btnRotateNowModal" class="btn btn-accent">Rotate Now</button>
-            <button id="btnSaveRotator" class="btn btn-primary">Save &amp; Apply</button>
+            <button id="btnRotateNowModal" class="btn btn-accent">Xoay IP Ngay</button>
+            <button id="btnSaveRotator" class="btn btn-primary">Lưu &amp; Áp Dụng</button>
           </div>
         </footer>
       </div>
     </div>
 
-    <!-- Modal: Server & Logs -->
+    <!-- Modal: Live Server Logs & Advanced Settings -->
     <div id="modalLogs" class="modal-backdrop hidden">
-      <div class="modal glass">
+      <div class="modal modal-wide glass">
         <header class="modal-header">
           <div>
             <h2>Server &amp; Live Logs</h2>
@@ -199,10 +216,46 @@
             <button id="btnReloadWebview" class="btn btn-ghost">Reload UI</button>
             <button id="btnRestartServer" class="btn btn-ghost">Restart Server</button>
             <button id="btnOpenBrowser" class="btn btn-ghost">Open Browser</button>
-            <button class="btn btn-ghost modal-close" data-close="modalLogs">Close</button>
+            <button class="btn btn-ghost modal-close" data-close="modalLogs">Đóng</button>
           </div>
         </header>
-        <pre id="logOutput" class="log-box"></pre>
+
+        <div class="log-toolbar">
+          <input type="text" id="inpLogFilter" placeholder="Lọc log (vd: error, warp, rotator, 429)..." />
+          <label class="toggle-row" style="white-space: nowrap;">
+            <input type="checkbox" id="chkLogAutoScroll" checked />
+            <span>Auto-scroll</span>
+          </label>
+          <button id="btnCopyLogs" class="btn btn-ghost">Copy</button>
+          <button id="btnClearLogs" class="btn btn-ghost">Clear</button>
+        </div>
+
+        <div id="logOutput" class="log-box"></div>
+
+        <details class="advanced-box" style="margin: 10px 18px 14px;">
+          <summary>Cài đặt nâng cao (Port, opencode.json, đường dẫn CLI)</summary>
+          <div class="field-row" style="margin-top: 10px;">
+            <label class="field">
+              <span>Server Port</span>
+              <input type="number" id="inpPort" min="1024" max="65535" value="28900" />
+            </label>
+            <label class="field">
+              <span>opencode-cli.exe Override</span>
+              <div class="input-with-btn">
+                <input type="text" id="inpCliPath" placeholder="Auto-detect" />
+                <button id="btnPickCli" class="btn btn-ghost">Browse</button>
+              </div>
+            </label>
+          </div>
+          <label class="field" style="margin-top: 10px;">
+            <span>opencode.json (<span id="profileDirLabel"></span>)</span>
+            <textarea id="txtOpenCodeConfig" rows="4" spellcheck="false"></textarea>
+          </label>
+          <div class="header-actions" style="margin-top: 8px; justify-content: flex-end;">
+            <span id="advancedSaveMsg" class="muted"></span>
+            <button id="btnSaveAdvanced" class="btn btn-primary">Lưu &amp; Restart</button>
+          </div>
+        </details>
       </div>
     </div>
 

@@ -80,9 +80,12 @@ async function handleAutoRotateOnLimit(triggerLine) {
       cliPathOverride: settings.cliPathOverride,
       proxyRotator: rotator,
     });
+    const ipRes = await refreshAndBroadcastIp();
+    if (ipRes.ok) pushLog(`[auto-rotate] current IP: ${ipRes.ip}`);
     if (mainWindow && !mainWindow.isDestroyed()) {
       mainWindow.webContents.send("studio:autoRotated", {
         summary,
+        ip: ipRes.ip || null,
         at: new Date().toISOString(),
       });
     }
@@ -104,6 +107,14 @@ function broadcastProxyState() {
   if (mainWindow && !mainWindow.isDestroyed()) {
     mainWindow.webContents.send("studio:proxyState", rotator.getState());
   }
+}
+
+async function refreshAndBroadcastIp() {
+  const res = await checkPublicIp();
+  if (mainWindow && !mainWindow.isDestroyed()) {
+    mainWindow.webContents.send("studio:ipUpdated", res);
+  }
+  return res;
 }
 
 function configureAutoRotateTimer() {
@@ -220,6 +231,8 @@ ipcMain.handle("studio:rotateProxy", async () => {
     cliPathOverride: settings.cliPathOverride,
     proxyRotator: rotator,
   });
+  const ipRes = await refreshAndBroadcastIp();
+  if (ipRes.ok) pushLog(`[rotator] current IP: ${ipRes.ip}`);
   return rotator.getState();
 });
 
@@ -233,12 +246,14 @@ ipcMain.handle("studio:probeProxies", async () => {
   return results;
 });
 
-ipcMain.handle("studio:checkPublicIp", async () => checkPublicIp());
+ipcMain.handle("studio:checkPublicIp", async () => refreshAndBroadcastIp());
 ipcMain.handle("studio:getWarpStatus", async () => getWarpStatus());
 
 ipcMain.handle("studio:rotateWarp", async () => {
   const res = await rotateWarp();
   pushLog(`[warp] ${res.output}`);
+  const ipRes = await refreshAndBroadcastIp();
+  if (ipRes.ok) pushLog(`[warp] current IP: ${ipRes.ip}`);
   return res;
 });
 
@@ -294,6 +309,7 @@ app.whenReady().then(async () => {
     cliPathOverride: settings.cliPathOverride,
     proxyRotator: rotator,
   });
+  void refreshAndBroadcastIp();
 });
 
 app.on("before-quit", async (ev) => {
