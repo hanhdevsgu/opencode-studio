@@ -423,19 +423,32 @@ webview.addEventListener("dom-ready", () => {
             const setter = Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, "value").set;
             setter.call(inp, folderPath);
             inp.dispatchEvent(new Event("input", { bubbles: true }));
-            inp.dispatchEvent(new Event("change", { bubbles: true }));
+            await new Promise((r) => setTimeout(r, 120));
+            inp.dispatchEvent(
+              new KeyboardEvent("keydown", {
+                key: "Enter",
+                code: "Enter",
+                keyCode: 13,
+                which: 13,
+                bubbles: true,
+                cancelable: true,
+              })
+            );
           }
-          const deadline = Date.now() + 1200;
+          const normalizedTarget = folderPath.replace(/\\/g, "/").toLowerCase();
+          const deadline = Date.now() + 1800;
           while (Date.now() < deadline) {
-            if (selectBtn && !selectBtn.disabled && dlg.textContent && dlg.textContent.includes(folderPath)) {
-              break;
+            if (!dlg.isConnected) return true;
+            const txt = (dlg.textContent || "").replace(/\\/g, "/").toLowerCase();
+            if (txt.includes(normalizedTarget)) {
+              if (selectBtn && !selectBtn.disabled) {
+                selectBtn.click();
+                return true;
+              }
             }
-            await new Promise((r) => setTimeout(r, 40));
+            await new Promise((r) => setTimeout(r, 50));
           }
-          if (selectBtn && !selectBtn.disabled) {
-            selectBtn.click();
-            return true;
-          }
+          if (!dlg.isConnected) return true;
           if (cancelBtn) cancelBtn.click();
           return false;
         };
