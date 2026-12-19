@@ -172,8 +172,13 @@ async function performRotationByStrategy() {
     const startIdx = rotator.proxies.length;
     for (let i = 0; i < startIdx; i++) {
       const next = rotator.rotate();
-      if (await verifyAndAttachUpstream(next, `proxy -> ${maskProxyUrl(next)}`)) {
-        activeBuiltInWarpUrl = "";
+      if (await probeHttpConnect(next, "opencode.ai:443", 5000)) {
+        activeBuiltInWarpUrl = next;
+        localRelay.setUpstream(next);
+        const snap = ipTokenTracker.onIpRotated();
+        if (mainWindow && !mainWindow.isDestroyed()) {
+          mainWindow.webContents.send("studio:tokenStats", snap);
+        }
         broadcastProxyState();
         details.push(`proxy -> ${maskProxyUrl(next)}`);
         return details.join(" | ");
@@ -285,9 +290,6 @@ async function performRotationByStrategy() {
 }
 
 function getEffectiveProxyRotator() {
-  if (settings.proxyEnabled && rotator.proxies.length > 0) {
-    return rotator;
-  }
   const effectiveUrl = activeRelayUrl || activeBuiltInWarpUrl;
   if (effectiveUrl) {
     return {
@@ -395,7 +397,7 @@ async function handleAutoRotateOnLimit(triggerLine) {
       pushLog(`[auto-rotate] rotation did not find a clean route (${summary}); skipping auto-continue.`);
       return;
     }
-    const usingRelay = Boolean(activeRelayUrl) && !(settings.proxyEnabled && rotator.proxies.length > 0);
+    const usingRelay = Boolean(activeRelayUrl);
     if (usingRelay) {
       pushLog(`[auto-rotate] hot-switched relay (${summary}), no server restart needed.`);
     } else {
@@ -910,7 +912,14 @@ app.whenReady().then(async () => {
     activeBuiltInWarpUrl = "";
     activeRelayUrl = await localRelay.start(41898).catch(() => localRelay.start(0));
     localRelay.setUpstream("");
-    if (settings.proxyXoayKey) {
+    if (settings.proxyEnabled && rotator.proxies.length > 0) {
+      const firstProxy = rotator.getCurrentProxy();
+      if (firstProxy) {
+        activeBuiltInWarpUrl = firstProxy;
+        localRelay.setUpstream(firstProxy);
+        pushLog(`[proxy] startup attached -> ${maskProxyUrl(firstProxy)}`);
+      }
+    } else if (settings.proxyXoayKey) {
       void (async () => {
         const initPx = await fetchProxyXoayUpstream(settings.proxyXoayKey);
         if (initPx.ok && (await probeHttpConnect(initPx.url, "opencode.ai:443", 5000))) {
