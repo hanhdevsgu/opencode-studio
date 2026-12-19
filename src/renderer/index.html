@@ -11,8 +11,13 @@
     <link rel="stylesheet" href="styles.css" />
   </head>
   <body>
-    <!-- 100% Full-Screen Real OpenCode UI -->
+    <!-- 100% Full-Screen Real OpenCode UI with Colorful Cat Wallpaper -->
     <main class="stage">
+      <div class="wallpaper-layer" aria-hidden="true">
+        <div class="aurora aurora-a"></div>
+        <div class="aurora aurora-b"></div>
+        <img class="cat-wallpaper" src="assets/cat-bg.png" alt="" />
+      </div>
       <div id="webviewPlaceholder" class="webview-placeholder">
         <div class="cat-loader" aria-hidden="true">
           <svg class="kitty-svg kitty-big" viewBox="0 0 64 64">
@@ -33,7 +38,7 @@
         </div>
         <div id="placeholderText">Starting OpenCode server...</div>
       </div>
-      <webview id="opencodeWebview" class="webview hidden" allowpopups></webview>
+      <webview id="opencodeWebview" class="webview hidden" allowpopups allowtransparency></webview>
     </main>
 
     <!-- Compact Animated HUD Pill (top-right, non-intrusive) -->

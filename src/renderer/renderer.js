@@ -38,6 +38,19 @@ let currentServerUrl = "http://127.0.0.1:28900";
 let loadedWebviewUrl = "";
 const allLogs = [];
 
+webview.addEventListener("dom-ready", () => {
+  webview
+    .insertCSS(`
+      html, body {
+        background: transparent !important;
+      }
+      #app, #root, main, .app, [data-component="app"], [data-slot="app"] {
+        background-color: rgba(10, 12, 18, 0.58) !important;
+      }
+    `)
+    .catch(() => {});
+});
+
 function openModal(id) {
   document.getElementById(id).classList.remove("hidden");
   if (id === "modalLogs") renderLogs();
