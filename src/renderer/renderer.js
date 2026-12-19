@@ -425,39 +425,25 @@ webview.addEventListener("dom-ready", () => {
             setter.call(inp, folderPath);
             inp.dispatchEvent(new Event("input", { bubbles: true }));
             inp.dispatchEvent(new Event("change", { bubbles: true }));
-            await new Promise((r) => setTimeout(r, 250));
-            const sendEnter = () => {
-              inp.dispatchEvent(
-                new KeyboardEvent("keydown", {
-                  key: "Enter",
-                  code: "Enter",
-                  keyCode: 13,
-                  which: 13,
-                  bubbles: true,
-                  cancelable: true,
-                })
-              );
-            };
-            sendEnter();
-            setTimeout(() => {
-              if (dlg.isConnected) sendEnter();
-            }, 450);
-          }
-          const slash = String.fromCharCode(92);
-          const normalizedTarget = folderPath.split(slash).join("/").toLowerCase();
-          const deadline = Date.now() + 2600;
-          while (Date.now() < deadline) {
-            if (!dlg.isConnected) return true;
-            const txt = (dlg.textContent || "").split(slash).join("/").toLowerCase();
-            if (txt.includes(normalizedTarget)) {
-              if (selectBtn && !selectBtn.disabled) {
-                selectBtn.click();
-                return true;
-              }
-            }
-            await new Promise((r) => setTimeout(r, 60));
+            await new Promise((r) => setTimeout(r, 300));
+            inp.dispatchEvent(
+              new KeyboardEvent("keydown", {
+                key: "Enter",
+                code: "Enter",
+                keyCode: 13,
+                which: 13,
+                bubbles: true,
+                cancelable: true,
+              })
+            );
+            await new Promise((r) => setTimeout(r, 350));
           }
           if (!dlg.isConnected) return true;
+          if (selectBtn && !selectBtn.disabled) {
+            selectBtn.click();
+            await new Promise((r) => setTimeout(r, 250));
+            return !dlg.isConnected;
+          }
           if (cancelBtn) cancelBtn.click();
           return false;
         };
