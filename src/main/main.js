@@ -4,7 +4,7 @@ const os = require("node:os");
 const path = require("node:path");
 const { pathToFileURL } = require("node:url");
 const { extractYouTubeVideoId, resolveYouTubeStreamUrls } = require("./youtubeHelper");
-const { fetchTokenStats } = require("./tokenStats");
+const { fetchTokenStats, IpTokenTracker } = require("./tokenStats");
 
 app.commandLine.appendSwitch("autoplay-policy", "no-user-gesture-required");
 app.commandLine.appendSwitch("enable-gpu-rasterization");
@@ -51,6 +51,7 @@ rotator.setEnabled(settings.proxyEnabled);
 rotator.setMode(settings.rotationMode);
 
 const rateLimitGuard = new AutoRotateGuard(20000);
+const ipTokenTracker = new IpTokenTracker();
 const warpTunnel = new WarpTunnelManager({
   profileRoot: PROFILE_ROOT,
   socksPort: 40000,
@@ -81,12 +82,22 @@ async function performRotationByStrategy() {
       const res = await warpTunnel.rotate();
       if (res.ok) {
         activeBuiltInWarpUrl = res.socksUrl;
+        const snap = ipTokenTracker.onIpRotated();
+        if (mainWindow && !mainWindow.isDestroyed()) {
+          mainWindow.webContents.send("studio:tokenStats", snap);
+        }
         details.push(`warp-1.1.1.1 -> ${res.socksUrl}`);
       } else {
         details.push(`warp-1.1.1.1 failed (${res.reason})`);
       }
     } else {
       const res = await rotateWarp();
+      if (res.ok) {
+        const snap = ipTokenTracker.onIpRotated();
+        if (mainWindow && !mainWindow.isDestroyed()) {
+          mainWindow.webContents.send("studio:tokenStats", snap);
+        }
+      }
       details.push(`warp-cli -> ${res.ok ? "reconnected" : res.output}`);
     }
   }
@@ -415,10 +426,11 @@ ipcMain.handle("studio:setYoutubeVideo", async (_ev, rawUrl) => {
 async function refreshAndBroadcastTokenStats() {
   const cliPath = serverManager.cliPath || resolveOpenCodeCliPath(settings.cliPathOverride);
   const stats = await fetchTokenStats(cliPath);
-  if (stats && mainWindow && !mainWindow.isDestroyed()) {
-    mainWindow.webContents.send("studio:tokenStats", stats);
+  const snap = ipTokenTracker.update(stats);
+  if (mainWindow && !mainWindow.isDestroyed()) {
+    mainWindow.webContents.send("studio:tokenStats", snap);
   }
-  return stats;
+  return snap;
 }
 
 ipcMain.handle("studio:getTokenStats", async () => refreshAndBroadcastTokenStats());

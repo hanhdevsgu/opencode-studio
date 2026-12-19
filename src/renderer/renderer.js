@@ -1,6 +1,18 @@
 const webview = document.getElementById("opencodeWebview");
 const lblTokenStats = document.getElementById("lblTokenStats");
 const btnTokenStats = document.getElementById("btnTokenStats");
+const tokenPopover = document.getElementById("tokenPopover");
+const tokAllTotal = document.getElementById("tokAllTotal");
+const tokAllInput = document.getElementById("tokAllInput");
+const tokAllOutput = document.getElementById("tokAllOutput");
+const tokAllReasoning = document.getElementById("tokAllReasoning");
+const tokAllCache = document.getElementById("tokAllCache");
+const tokCurTotal = document.getElementById("tokCurTotal");
+const tokCurInput = document.getElementById("tokCurInput");
+const tokCurOutput = document.getElementById("tokCurOutput");
+const tokCurReasoning = document.getElementById("tokCurReasoning");
+const tokCurCache = document.getElementById("tokCurCache");
+const tokTrackedIps = document.getElementById("tokTrackedIps");
 const ytPlayerHost = document.getElementById("ytPlayerHost");
 const bgVideo = document.getElementById("bgVideo");
 const bgAudio = document.getElementById("bgAudio");
@@ -443,14 +455,40 @@ document.getElementById("btnSaveAgentsAll").addEventListener("click", async () =
   closeModal("modalAgents");
 });
 
-function renderTokenStats(stats) {
-  if (!stats) return;
-  lblTokenStats.textContent = `${stats.formatted} tok`;
-  btnTokenStats.title = `Total: ${stats.total.toLocaleString()} tokens\nInput: ${stats.input.toLocaleString()} | Output: ${stats.output.toLocaleString()} | Reasoning: ${stats.reasoning.toLocaleString()} | Cache: ${stats.cacheRead.toLocaleString()}`;
+function renderTokenStats(snap) {
+  if (!snap || !snap.allTime || !snap.currentIp) return;
+  lblTokenStats.textContent = snap.pillLabel;
+
+  tokAllTotal.textContent = snap.allTime.total.toLocaleString("en-US");
+  tokAllInput.textContent = snap.allTime.input.toLocaleString("en-US");
+  tokAllOutput.textContent = snap.allTime.output.toLocaleString("en-US");
+  tokAllReasoning.textContent = snap.allTime.reasoning.toLocaleString("en-US");
+  tokAllCache.textContent = snap.allTime.cacheRead.toLocaleString("en-US");
+
+  tokCurTotal.textContent = snap.currentIp.total.toLocaleString("en-US");
+  tokCurInput.textContent = snap.currentIp.input.toLocaleString("en-US");
+  tokCurOutput.textContent = snap.currentIp.output.toLocaleString("en-US");
+  tokCurReasoning.textContent = snap.currentIp.reasoning.toLocaleString("en-US");
+  tokCurCache.textContent = snap.currentIp.cacheRead.toLocaleString("en-US");
+  tokTrackedIps.textContent = String(snap.trackedIps ?? 1);
 }
 
-btnTokenStats.addEventListener("click", () => {
+btnTokenStats.addEventListener("click", (ev) => {
+  ev.stopPropagation();
+  tokenPopover.classList.toggle("hidden");
   void window.studioApi.getTokenStats().then(renderTokenStats);
+});
+
+document.addEventListener("click", (ev) => {
+  if (!tokenPopover.classList.contains("hidden") && !tokenPopover.contains(ev.target) && ev.target !== btnTokenStats) {
+    tokenPopover.classList.add("hidden");
+  }
+});
+
+window.addEventListener("keydown", (ev) => {
+  if (ev.key === "Escape") {
+    tokenPopover.classList.add("hidden");
+  }
 });
 
 window.studioApi.onServerStatus(renderServerStatus);

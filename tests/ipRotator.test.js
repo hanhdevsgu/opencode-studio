@@ -9,7 +9,7 @@ const {
 } = require("../src/main/ipRotator");
 const { buildWireproxyConfig } = require("../src/main/warpTunnel");
 const { extractYouTubeVideoId } = require("../src/main/youtubeHelper");
-const { sumStatsTokens, formatTokenCount } = require("../src/main/tokenStats");
+const { sumStatsTokens, formatTokenCount, IpTokenTracker } = require("../src/main/tokenStats");
 
 test("parseProxyList validates, normalizes, deduplicates, and separates invalid entries", () => {
   const input = [
@@ -117,7 +117,22 @@ test("sumStatsTokens and formatTokenCount compute total tokens cleanly", () => {
     cache: { read: 7936, write: 0 },
   });
   assert.equal(total, 32703);
-  assert.equal(formatTokenCount(total), "32.7K");
+  assert.equal(formatTokenCount(total), "32.7k");
   assert.equal(formatTokenCount(850), "850");
-  assert.equal(formatTokenCount(1250000), "1.25M");
+  assert.equal(formatTokenCount(1250000), "1.2m");
+
+  const tracker = new IpTokenTracker();
+  const s1 = tracker.update({ input: 1000, output: 200, reasoning: 50, cacheRead: 100, total: 1350 });
+  assert.equal(s1.trackedIps, 1);
+  assert.equal(s1.currentIp.total, 0);
+  assert.equal(s1.pillLabel, "Total 1.4k · IP 0");
+
+  tracker.update({ input: 1500, output: 300, reasoning: 50, cacheRead: 100, total: 1950 });
+  const s2 = tracker.getSnapshot();
+  assert.equal(s2.currentIp.total, 600);
+  assert.equal(s2.pillLabel, "Total 2.0k · IP 600");
+
+  const s3 = tracker.onIpRotated();
+  assert.equal(s3.trackedIps, 2);
+  assert.equal(s3.currentIp.total, 0);
 });

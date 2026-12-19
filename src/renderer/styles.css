@@ -183,15 +183,64 @@ body {
 }
 
 .token-pill {
-  font-family: "JetBrains Mono", "Cascadia Code", "Consolas", monospace;
-  font-size: 11px;
+  font-family: "Inter", "Segoe UI", -apple-system, sans-serif;
+  font-size: 11.5px;
+  font-weight: 500;
   font-variant-numeric: tabular-nums;
   color: var(--muted);
-  padding: 0 7px;
+  padding: 0 8px;
 }
 
 .token-pill:hover {
   color: var(--text);
+}
+
+.token-popover {
+  position: fixed;
+  top: 44px;
+  right: 10px;
+  z-index: 10001;
+  width: 268px;
+  padding: 12px 14px;
+  border-radius: 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  animation: modalSpring 0.18s cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+.tok-section {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.tok-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  font-size: 12.5px;
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+}
+
+.tok-row.tok-head {
+  color: var(--text);
+  font-weight: 600;
+}
+
+.tok-row span:last-child {
+  color: var(--text);
+  font-weight: 500;
+}
+
+.tok-row.tok-head span:last-child {
+  font-weight: 700;
+}
+
+.tok-sep {
+  height: 1px;
+  background: var(--border);
 }
 
 .yt-btn {

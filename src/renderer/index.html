@@ -34,8 +34,8 @@
         <img src="assets/opencode-icon.png" alt="OpenCode" />
       </div>
 
-      <button id="btnTokenStats" class="pill-btn token-pill" title="Total Tokens (Click to refresh)">
-        <span id="lblTokenStats">0 tok</span>
+      <button id="btnTokenStats" class="pill-btn token-pill" title="Token & IP Stats">
+        <span id="lblTokenStats">Total 0 · IP 0</span>
       </button>
 
       <div class="pill-sep"></div>
@@ -67,6 +67,32 @@
         <input type="checkbox" id="chkAgentsQuick" />
         <span class="slider"></span>
       </label>
+    </div>
+
+    <!-- Token & IP Popover (matches OpenCode Infinite layout) -->
+    <div id="tokenPopover" class="token-popover glass hidden" role="dialog" aria-label="Token Statistics">
+      <div class="tok-section">
+        <div class="tok-row tok-head">
+          <span>Total (All-time)</span>
+          <span id="tokAllTotal">0</span>
+        </div>
+        <div class="tok-row"><span>Input</span><span id="tokAllInput">0</span></div>
+        <div class="tok-row"><span>Output</span><span id="tokAllOutput">0</span></div>
+        <div class="tok-row"><span>Reasoning</span><span id="tokAllReasoning">0</span></div>
+        <div class="tok-row"><span>Cache read</span><span id="tokAllCache">0</span></div>
+      </div>
+      <div class="tok-sep"></div>
+      <div class="tok-section">
+        <div class="tok-row tok-head">
+          <span>Current IP</span>
+          <span id="tokCurTotal">0</span>
+        </div>
+        <div class="tok-row"><span>Input</span><span id="tokCurInput">0</span></div>
+        <div class="tok-row"><span>Output</span><span id="tokCurOutput">0</span></div>
+        <div class="tok-row"><span>Reasoning</span><span id="tokCurReasoning">0</span></div>
+        <div class="tok-row"><span>Cache read</span><span id="tokCurCache">0</span></div>
+        <div class="tok-row"><span>Tracked IPs</span><span id="tokTrackedIps">1</span></div>
+      </div>
     </div>
 
     <!-- Modal: YouTube Video Background -->
