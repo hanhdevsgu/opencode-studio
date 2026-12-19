@@ -382,16 +382,22 @@ webview.addEventListener("dom-ready", () => {
 
         let lastRateCheck = 0;
         let lastRateEmit = 0;
+        let lastRateCount = 0;
+        const rateLimitRe = /FreeTierError|FreeUsageLimitError|You've used today's free messages|too many requests|rate[_ -]?limit|quota[_ -]?exceeded|insufficient_quota|usage limit|free limit|\\bstatus(?:Code)?[:=\\s]+429\\b/gi;
         const checkRateLimitUi = () => {
           const now = Date.now();
-          if (now - lastRateCheck < 800) return;
+          if (now - lastRateCheck < 500) return;
           lastRateCheck = now;
-          if (now - lastRateEmit < 8000) return;
           const txt = (document.body && document.body.innerText) ? document.body.innerText : "";
           if (!txt) return;
-          if (/FreeTierError|too many requests|rate[_ -]?limit|quota[_ -]?exceeded|insufficient_quota|usage limit|free limit|\\bstatus(?:Code)?[:=\\s]+429\\b/i.test(txt)) {
+          const hits = txt.match(rateLimitRe);
+          const count = hits ? hits.length : 0;
+          if (count > lastRateCount && now - lastRateEmit >= 6000) {
+            lastRateCount = count;
             lastRateEmit = now;
             console.debug("__STUDIO_RATE_LIMIT__");
+          } else if (count < lastRateCount) {
+            lastRateCount = count;
           }
         };
 
@@ -652,7 +658,7 @@ function renderServerStatus(st) {
       loadedWebviewUrl = currentServerUrl;
       webview.src = currentServerUrl;
     }
-  } else {
+  } else if (!loadedWebviewUrl) {
     webviewPlaceholder.classList.remove("hidden");
     webview.classList.add("hidden");
     placeholderText.textContent = st.lastError
@@ -800,16 +806,49 @@ window.studioApi.onStreamReady((payload) => {
   }
 });
 window.studioApi.onAutoRotated(() => {
-  try {
-    const activeUrl = typeof webview.getURL === "function" ? webview.getURL() : "";
-    if (activeUrl && activeUrl.startsWith("http://127.0.0.1")) {
-      currentServerUrl = activeUrl;
-    }
-  } catch {
-    // Keep existing currentServerUrl if webview URL lookup fails.
-  }
-  pendingAutoRetryAfterRotate = true;
-  loadedWebviewUrl = "";
+  pendingAutoRetryAfterRotate = false;
+  setTimeout(() => {
+    webview
+      .executeJavaScript(`
+        (() => {
+          const btns = [...document.querySelectorAll("button")];
+          const retry = btns.find((b) => b.textContent && /^retry$/i.test(b.textContent.trim()) && !b.disabled);
+          if (retry) {
+            retry.click();
+            return "clicked-retry";
+          }
+          const prompt =
+            document.querySelector("textarea[placeholder*='Ask']") ||
+            document.querySelector("[data-component='prompt-input'] [contenteditable='true']") ||
+            document.querySelector("form textarea") ||
+            document.querySelector("textarea");
+          if (!prompt) return "no-prompt";
+          const textToSend = "tiep tuc";
+          prompt.focus();
+          if (prompt.tagName === "TEXTAREA" || prompt.tagName === "INPUT") {
+            const setter = Object.getOwnPropertyDescriptor(window.HTMLTextAreaElement.prototype, "value")?.set;
+            if (setter) setter.call(prompt, textToSend);
+            else prompt.value = textToSend;
+            prompt.dispatchEvent(new InputEvent("input", { data: textToSend, inputType: "insertText", bubbles: true }));
+          } else {
+            prompt.textContent = textToSend;
+            prompt.dispatchEvent(new InputEvent("input", { data: textToSend, inputType: "insertText", bubbles: true }));
+          }
+          setTimeout(() => {
+            const sendBtn =
+              prompt.closest("form")?.querySelector("button[type='submit']") ||
+              [...document.querySelectorAll("button[type='submit']")].find((b) => !b.disabled);
+            if (sendBtn && !sendBtn.disabled) {
+              sendBtn.click();
+            } else {
+              prompt.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", code: "Enter", keyCode: 13, which: 13, bubbles: true }));
+            }
+          }, 120);
+          return "sent-continue";
+        })()
+      `)
+      .catch(() => {});
+  }, 900);
 });
 
 function applyVideoEnabledState(enabled, persist = true) {
