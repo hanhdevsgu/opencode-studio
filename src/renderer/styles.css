@@ -35,27 +35,6 @@ body {
   background: var(--bg);
 }
 
-.wallpaper-layer {
-  position: absolute;
-  inset: 0;
-  z-index: 0;
-  overflow: hidden;
-  pointer-events: none;
-}
-
-.cat-wallpaper {
-  position: absolute;
-  inset: 0;
-  width: 100%;
-  height: 100%;
-  object-fit: cover;
-  opacity: 0.28;
-}
-
-.aurora {
-  display: none;
-}
-
 .webview {
   position: relative;
   z-index: 1;
@@ -198,14 +177,14 @@ body {
 .token-popover {
   position: fixed;
   top: 44px;
-  right: 10px;
+  left: 10px;
   z-index: 10001;
-  width: 268px;
-  padding: 12px 14px;
-  border-radius: 12px;
+  width: 236px;
+  padding: 11px 13px;
+  border-radius: 11px;
   display: flex;
   flex-direction: column;
-  gap: 10px;
+  gap: 9px;
   animation: modalSpring 0.18s cubic-bezier(0.16, 1, 0.3, 1);
 }
 

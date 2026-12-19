@@ -40,7 +40,6 @@ const agentsToggleLabel = document.getElementById("agentsToggleLabel");
 
 let currentServerUrl = "http://127.0.0.1:28900";
 let loadedWebviewUrl = "";
-let wallpaperDataUrl = "";
 let activeMediaMode = "none"; // "youtube" | "local" | "none"
 let hasSeparateAudio = false;
 let videoEnabledState = true;
@@ -54,46 +53,6 @@ let ytPlayer = null;
 let ytReady = false;
 let ytApiLoading = false;
 let ytTicker = null;
-
-async function getWallpaperDataUrl() {
-  if (wallpaperDataUrl) return wallpaperDataUrl;
-  const res = await fetch("assets/puppy-bg.jpg");
-  const blob = await res.blob();
-  wallpaperDataUrl = await new Promise((resolve) => {
-    const reader = new FileReader();
-    reader.onloadend = () => resolve(String(reader.result || ""));
-    reader.readAsDataURL(blob);
-  });
-  return wallpaperDataUrl;
-}
-
-webview.addEventListener("dom-ready", async () => {
-  if (videoEnabledState && activeMediaMode !== "none") return;
-  try {
-    const bgUrl = await getWallpaperDataUrl();
-    await webview.insertCSS(`
-      @keyframes studioBgDrift {
-        0% { transform: scale(1.04) translate3d(0px, 0px, 0); }
-        100% { transform: scale(1.12) translate3d(-16px, -10px, 0); }
-      }
-      body::after {
-        content: "" !important;
-        position: fixed !important;
-        inset: 0 !important;
-        z-index: 99998 !important;
-        pointer-events: none !important;
-        background-image: url("${bgUrl}") !important;
-        background-size: cover !important;
-        background-position: center center !important;
-        opacity: 0.22 !important;
-        mix-blend-mode: screen !important;
-        animation: studioBgDrift 22s ease-in-out infinite alternate !important;
-      }
-    `);
-  } catch {
-    // ignore if webview reloaded mid-flight
-  }
-});
 
 function openModal(id) {
   document.getElementById(id).classList.remove("hidden");
@@ -475,6 +434,10 @@ function renderTokenStats(snap) {
 
 btnTokenStats.addEventListener("click", (ev) => {
   ev.stopPropagation();
+  const rect = btnTokenStats.getBoundingClientRect();
+  const left = Math.max(10, Math.min(window.innerWidth - 246, rect.left));
+  tokenPopover.style.left = `${Math.round(left)}px`;
+  tokenPopover.style.top = `${Math.round(rect.bottom + 8)}px`;
   tokenPopover.classList.toggle("hidden");
   void window.studioApi.getTokenStats().then(renderTokenStats);
 });
