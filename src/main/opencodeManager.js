@@ -1,9 +1,19 @@
-const { spawn } = require("node:child_process");
+const { execFile, spawn } = require("node:child_process");
 const fs = require("node:fs");
-const net = require("node:net");
 const os = require("node:os");
 const path = require("node:path");
-const { ensureServiceAuth, getIsolatedXdgEnv } = require("./profileManager");
+const {
+  ACTIVE_AGENTS_PATH,
+  DATA_HOME,
+  OPENCODE_CONFIG_DIR,
+  STATE_HOME,
+  ensureServiceAuth,
+  getIsolatedXdgEnv,
+} = require("./profileManager");
+
+const WARM_META_PATH = path.join(STATE_HOME, "opencode", "warm-meta.json");
+const STATE_SERVICE_JSON_PATH = path.join(STATE_HOME, "opencode", "service.json");
+const OPENCODE_LOG_PATH = path.join(DATA_HOME, "opencode", "log", "opencode.log");
 
 function resolveOpenCodeCliPath(overridePath = "") {
   if (overridePath && fs.existsSync(overridePath)) {
@@ -27,26 +37,72 @@ function resolveOpenCodeCliPath(overridePath = "") {
   return "opencode";
 }
 
-function waitForPort(host, port, timeoutMs = 15000) {
+function buildBasicAuthHeader(password) {
+  if (!password) return {};
+  return {
+    Authorization: "Basic " + Buffer.from(`opencode:${password}`, "utf8").toString("base64"),
+  };
+}
+
+async function probeApiInfo(port, password, timeoutMs = 600) {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    const res = await fetch(`http://127.0.0.1:${port}/api/info`, {
+      headers: buildBasicAuthHeader(password),
+      signal: controller.signal,
+    });
+    if (!res.ok) return { ok: false, status: res.status, pid: null };
+    const data = await res.json();
+    return { ok: true, status: 200, pid: Number(data && data.pid) || null };
+  } catch {
+    return { ok: false, status: 0, pid: null };
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+async function waitForApiReady(port, password, timeoutMs = 15000) {
   const deadline = Date.now() + timeoutMs;
-  return new Promise((resolve) => {
-    const attempt = () => {
-      const socket = net.createConnection({ host, port });
-      socket.once("connect", () => {
-        socket.destroy();
-        resolve(true);
-      });
-      socket.once("error", () => {
-        socket.destroy();
-        if (Date.now() >= deadline) {
-          resolve(false);
-          return;
-        }
-        setTimeout(attempt, 250);
-      });
-    };
-    attempt();
-  });
+  while (Date.now() < deadline) {
+    const probe = await probeApiInfo(port, password, 600);
+    if (probe.ok) return probe;
+    await new Promise((r) => setTimeout(r, 35));
+  }
+  return { ok: false, status: 0, pid: null };
+}
+
+function readWarmMeta() {
+  try {
+    return JSON.parse(fs.readFileSync(WARM_META_PATH, "utf8"));
+  } catch {
+    return null;
+  }
+}
+
+function writeWarmMeta(meta) {
+  try {
+    fs.mkdirSync(path.dirname(WARM_META_PATH), { recursive: true });
+    fs.writeFileSync(WARM_META_PATH, JSON.stringify(meta, null, 2) + "\n", "utf8");
+  } catch {
+    // Non-fatal metadata write.
+  }
+}
+
+function killPidTree(pid) {
+  const num = Number(pid);
+  if (!Number.isInteger(num) || num <= 0) return Promise.resolve();
+  if (process.platform === "win32") {
+    return new Promise((resolve) => {
+      execFile("taskkill", ["/PID", String(num), "/T", "/F"], { windowsHide: true }, () => resolve());
+    });
+  }
+  try {
+    process.kill(num, "SIGTERM");
+  } catch {
+    // ignore
+  }
+  return Promise.resolve();
 }
 
 class OpenCodeServerManager {
@@ -54,6 +110,9 @@ class OpenCodeServerManager {
     this.onStatus = onStatus || (() => {});
     this.onLog = onLog || (() => {});
     this.child = null;
+    this.warmPid = null;
+    this.logTailTimer = null;
+    this.logOffset = 0;
     this.status = "stopped";
     this.port = 28900;
     this.authToken = "";
@@ -80,22 +139,138 @@ class OpenCodeServerManager {
     }
   }
 
-  async start({ port, cliPathOverride, proxyRotator }) {
-    await this.stop();
+  startLogTailer() {
+    this.stopLogTailer();
+    try {
+      this.logOffset = fs.existsSync(OPENCODE_LOG_PATH) ? fs.statSync(OPENCODE_LOG_PATH).size : 0;
+    } catch {
+      this.logOffset = 0;
+    }
+    this.logTailTimer = setInterval(() => {
+      try {
+        if (!fs.existsSync(OPENCODE_LOG_PATH)) return;
+        const size = fs.statSync(OPENCODE_LOG_PATH).size;
+        if (size < this.logOffset) {
+          this.logOffset = size;
+          return;
+        }
+        if (size === this.logOffset) return;
+        const len = Math.min(size - this.logOffset, 256 * 1024);
+        const startPos = size - len;
+        const fd = fs.openSync(OPENCODE_LOG_PATH, "r");
+        let buf;
+        try {
+          buf = Buffer.alloc(len);
+          fs.readSync(fd, buf, 0, len, startPos);
+        } finally {
+          fs.closeSync(fd);
+        }
+        this.logOffset = size;
+        for (const line of buf.toString("utf8").split(/\r?\n/)) {
+          this.log(line);
+        }
+      } catch {
+        // Ignore transient log read errors.
+      }
+    }, 700);
+  }
 
+  stopLogTailer() {
+    if (this.logTailTimer) {
+      clearInterval(this.logTailTimer);
+      this.logTailTimer = null;
+    }
+  }
+
+  async prewarmAgentsLocation() {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 1500);
+    try {
+      await fetch(
+        `http://127.0.0.1:${this.port}/api/location?location%5Bdirectory%5D=${encodeURIComponent(os.homedir())}`,
+        {
+          headers: buildBasicAuthHeader(this.authToken),
+          signal: controller.signal,
+        }
+      );
+    } catch {
+      // Non-fatal prewarm.
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+
+  async reloadInstructions() {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 2000);
+    try {
+      const res = await fetch(`http://127.0.0.1:${this.port}/api/location/reload`, {
+        method: "POST",
+        headers: {
+          ...buildBasicAuthHeader(this.authToken),
+          "Content-Type": "application/json",
+        },
+        body: "{}",
+        signal: controller.signal,
+      });
+      return res.ok;
+    } catch {
+      return false;
+    } finally {
+      clearTimeout(timer);
+    }
+  }
+
+  async start({ port, cliPathOverride, proxyRotator, forceRestart = false }) {
     this.port = Number(port) || 28900;
     this.authToken = ensureServiceAuth(this.port);
     this.cliPath = resolveOpenCodeCliPath(cliPathOverride);
     this.lastError = null;
+
+    const baseEnv = getIsolatedXdgEnv(process.env);
+    const proxiedEnv = proxyRotator ? proxyRotator.buildEnv(baseEnv) : baseEnv;
+    const activeProxyUrl = String(proxiedEnv.ALL_PROXY || proxiedEnv.HTTPS_PROXY || proxiedEnv.HTTP_PROXY || "").trim();
+    const agentsIsolated = fs.existsSync(ACTIVE_AGENTS_PATH);
+
+    if (!forceRestart) {
+      const probe = await probeApiInfo(this.port, this.authToken, 650);
+      const meta = readWarmMeta();
+      const metaMatches =
+        meta &&
+        Number(meta.port) === this.port &&
+        Boolean(meta.agentsIsolated) === agentsIsolated &&
+        String(meta.proxyUrl || "") === activeProxyUrl;
+
+      if (probe.ok && metaMatches) {
+        this.warmPid = probe.pid;
+        this.startLogTailer();
+        this.status = "running";
+        this.emitStatus();
+        void this.reloadInstructions();
+        return true;
+      }
+    }
+
+    await this.stop(true);
+
     this.status = "starting";
     this.emitStatus();
 
-    const baseEnv = getIsolatedXdgEnv(process.env);
-    const env = proxyRotator ? proxyRotator.buildEnv(baseEnv) : baseEnv;
-    const args = ["serve", "--service", "--hostname", "127.0.0.1", "--port", String(this.port), "--print-logs"];
+    const env = {
+      ...proxiedEnv,
+      OPENCODE_CONFIG_DIR,
+      OPENCODE_DISABLE_AUTOUPDATE: "1",
+      OPENCODE_DISABLE_CLAUDE_CODE: "1",
+      OPENCODE_DISABLE_CLAUDE_CODE_PROMPT: "1",
+    };
+    if (agentsIsolated) {
+      env.OPENCODE_DISABLE_PROJECT_CONFIG = "1";
+      env.OPENCODE_CONFIG_PROJECT_DISABLE = "1";
+    }
 
-    this.log(`[studio] starting: ${this.cliPath} ${args.join(" ")}`);
+    const args = ["serve", "--service", "--hostname", "127.0.0.1", "--port", String(this.port)];
     const useShell = this.cliPath.toLowerCase().endsWith(".cmd") || this.cliPath === "opencode";
+    this.log(`[studio] starting: ${this.cliPath} ${args.join(" ")} (agentsIsolated=${agentsIsolated})`);
 
     let child;
     try {
@@ -103,8 +278,13 @@ class OpenCodeServerManager {
         cwd: os.homedir(),
         env,
         shell: useShell,
+        detached: !useShell,
+        stdio: "ignore",
         windowsHide: true,
       });
+      if (!useShell) {
+        child.unref();
+      }
     } catch (err) {
       this.status = "error";
       this.lastError = err.message;
@@ -115,18 +295,6 @@ class OpenCodeServerManager {
 
     this.child = child;
 
-    child.stdout.on("data", (chunk) => {
-      for (const line of chunk.toString("utf8").split(/\r?\n/)) {
-        this.log(line);
-      }
-    });
-
-    child.stderr.on("data", (chunk) => {
-      for (const line of chunk.toString("utf8").split(/\r?\n/)) {
-        this.log(line);
-      }
-    });
-
     child.on("error", (err) => {
       this.lastError = err.message;
       this.status = "error";
@@ -136,19 +304,28 @@ class OpenCodeServerManager {
 
     child.on("exit", (code, signal) => {
       const wasExpected = this.status === "stopping" || this.status === "stopped";
-      this.child = null;
+      if (this.child === child) {
+        this.child = null;
+      }
       if (!wasExpected) {
         this.status = "error";
         this.lastError = `Exited with code ${code ?? signal}`;
         this.log(`[studio] process exited unexpectedly (${this.lastError})`);
-      } else {
-        this.status = "stopped";
+        this.emitStatus();
       }
-      this.emitStatus();
     });
 
-    const ready = await waitForPort("127.0.0.1", this.port, 15000);
-    if (ready && this.child === child) {
+    const ready = await waitForApiReady(this.port, this.authToken, 15000);
+    if (ready.ok) {
+      this.warmPid = ready.pid || child.pid || null;
+      writeWarmMeta({
+        pid: this.warmPid,
+        port: this.port,
+        agentsIsolated,
+        proxyUrl: activeProxyUrl,
+      });
+      await this.prewarmAgentsLocation();
+      this.startLogTailer();
       this.status = "running";
       this.emitStatus();
       return true;
@@ -162,8 +339,33 @@ class OpenCodeServerManager {
     return false;
   }
 
-  async stop() {
-    if (!this.child) {
+  detachForQuit() {
+    this.stopLogTailer();
+    this.child = null;
+  }
+
+  async stop(killWarm = true) {
+    this.stopLogTailer();
+    const pidsToKill = new Set();
+
+    if (this.child && this.child.pid) {
+      pidsToKill.add(this.child.pid);
+    }
+    if (killWarm) {
+      if (this.warmPid) pidsToKill.add(this.warmPid);
+      const meta = readWarmMeta();
+      if (meta && meta.pid) pidsToKill.add(meta.pid);
+      try {
+        const svc = JSON.parse(fs.readFileSync(STATE_SERVICE_JSON_PATH, "utf8"));
+        if (svc && svc.pid) pidsToKill.add(svc.pid);
+      } catch {
+        // ignore
+      }
+      const probe = await probeApiInfo(this.port, this.authToken, 350);
+      if (probe.ok && probe.pid) pidsToKill.add(probe.pid);
+    }
+
+    if (pidsToKill.size === 0 && !this.child) {
       this.status = "stopped";
       this.emitStatus();
       return;
@@ -171,31 +373,11 @@ class OpenCodeServerManager {
 
     this.status = "stopping";
     this.emitStatus();
-    const proc = this.child;
     this.child = null;
+    this.warmPid = null;
 
-    await new Promise((resolve) => {
-      const timer = setTimeout(() => {
-        try {
-          proc.kill("SIGKILL");
-        } catch {
-          // ignore
-        }
-        resolve();
-      }, 2500);
-
-      proc.once("exit", () => {
-        clearTimeout(timer);
-        resolve();
-      });
-
-      try {
-        proc.kill();
-      } catch {
-        clearTimeout(timer);
-        resolve();
-      }
-    });
+    await Promise.all([...pidsToKill].map((pid) => killPidTree(pid)));
+    await new Promise((r) => setTimeout(r, 120));
 
     this.status = "stopped";
     this.emitStatus();

@@ -678,9 +678,8 @@ async function applyAgentsToggle(enabled, restart = true) {
     : enabled
       ? "Đang BẬT (ô trống)"
       : "Auto JB đang TẮT (giữ nháp)";
-  if (restart) {
+  if (restart && res.restarted) {
     loadedWebviewUrl = "";
-    await window.studioApi.restartServer();
   }
 }
 

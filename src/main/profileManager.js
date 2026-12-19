@@ -160,6 +160,9 @@ function resetProfileToClean() {
 module.exports = {
   PROFILE_ROOT,
   OPENCODE_CONFIG_DIR,
+  DATA_HOME,
+  STATE_HOME,
+  ACTIVE_AGENTS_PATH,
   ensureProfileDirs,
   ensureServiceAuth,
   getIsolatedXdgEnv,

@@ -47,7 +47,11 @@ const logBuffer = [];
 const MAX_LOGS = 400;
 
 let settings = readStudioSettings();
-syncActiveAgentsMd(Boolean(settings.agentsEnabled));
+const startupAgentsText = readAgentsMdText();
+if (startupAgentsText.trim() && !settings.agentsEnabled) {
+  settings = writeStudioSettings({ ...settings, agentsEnabled: true });
+}
+syncActiveAgentsMd(Boolean(settings.agentsEnabled), startupAgentsText);
 
 const rotator = new ProxyRotator(parseProxyList(settings.proxiesRaw).valid);
 rotator.setEnabled(settings.proxyEnabled);
@@ -137,6 +141,7 @@ async function handleAutoRotateOnLimit(triggerLine) {
       port: settings.port,
       cliPathOverride: settings.cliPathOverride,
       proxyRotator: getEffectiveProxyRotator(),
+      forceRestart: true,
     });
     const ipRes = await refreshAndBroadcastIp();
     if (ipRes.ok) pushLog(`[auto-rotate] current IP: ${ipRes.ip}`);
@@ -192,6 +197,7 @@ function configureAutoRotateTimer() {
           port: settings.port,
           cliPathOverride: settings.cliPathOverride,
           proxyRotator: getEffectiveProxyRotator(),
+          forceRestart: true,
         });
       } finally {
         rateLimitGuard.markEnd();
@@ -332,6 +338,7 @@ ipcMain.handle("studio:restartServer", async () =>
     port: settings.port,
     cliPathOverride: settings.cliPathOverride,
     proxyRotator: getEffectiveProxyRotator(),
+    forceRestart: true,
   })
 );
 
@@ -370,6 +377,7 @@ ipcMain.handle("studio:rotateProxy", async () => {
     port: settings.port,
     cliPathOverride: settings.cliPathOverride,
     proxyRotator: getEffectiveProxyRotator(),
+    forceRestart: true,
   });
   const ipRes = await refreshAndBroadcastIp();
   if (ipRes.ok) pushLog(`[rotator] current IP: ${ipRes.ip}`);
@@ -414,10 +422,21 @@ ipcMain.handle("studio:saveOpenCodeConfig", async (_ev, text) => {
 ipcMain.handle("studio:saveAgentsMd", async (_ev, payload) => {
   const text = typeof payload === "string" ? payload : payload.text;
   const enabled = typeof payload === "object" && payload !== null ? Boolean(payload.enabled) : true;
+  const wasActive = fs.existsSync(path.join(OPENCODE_CONFIG_DIR, "AGENTS.md"));
   settings = writeStudioSettings({ ...settings, agentsEnabled: enabled });
   const active = syncActiveAgentsMd(enabled, text);
+  if (wasActive !== active) {
+    await serverManager.start({
+      port: settings.port,
+      cliPathOverride: settings.cliPathOverride,
+      proxyRotator: getEffectiveProxyRotator(),
+      forceRestart: true,
+    });
+  } else if (serverManager.status === "running") {
+    void serverManager.reloadInstructions();
+  }
   pushLog(`[studio] AGENTS.md ${active ? "enabled & saved" : "disabled (draft saved)"}`);
-  return { active, enabled };
+  return { active, enabled, restarted: wasActive !== active };
 });
 
 ipcMain.handle("studio:pickAgentsFile", async () => {
@@ -592,6 +611,7 @@ ipcMain.handle("studio:resetApp", async () => {
     port: settings.port,
     cliPathOverride: settings.cliPathOverride,
     proxyRotator: getEffectiveProxyRotator(),
+    forceRestart: true,
   });
   const snap = await refreshAndBroadcastTokenStats();
   return { settings, tokenStats: snap };
@@ -606,14 +626,15 @@ app.whenReady().then(async () => {
     }
   );
 
-  createWindow();
-  configureAutoRotateTimer();
-  void resolveAndSendStartupStream();
-  await serverManager.start({
+  const serverBootPromise = serverManager.start({
     port: settings.port,
     cliPathOverride: settings.cliPathOverride,
     proxyRotator: getEffectiveProxyRotator(),
   });
+  createWindow();
+  configureAutoRotateTimer();
+  void resolveAndSendStartupStream();
+  await serverBootPromise;
   setTimeout(() => {
     void refreshAndBroadcastIp();
     void refreshAndBroadcastTokenStats();
@@ -632,12 +653,14 @@ app.on("before-quit", async (ev) => {
     clearInterval(tokenStatsTimer);
     tokenStatsTimer = null;
   }
-  if (serverManager.child || warpTunnel.child) {
+  if (warpTunnel.child) {
     ev.preventDefault();
-    await serverManager.stop();
+    await serverManager.stop(true);
     await warpTunnel.stop();
     app.quit();
+    return;
   }
+  serverManager.detachForQuit();
 });
 
 app.on("window-all-closed", () => {
