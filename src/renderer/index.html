@@ -5,7 +5,7 @@
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <meta
       http-equiv="Content-Security-Policy"
-      content="default-src 'self'; media-src 'self' file:; style-src 'self' 'unsafe-inline'; script-src 'self' https://www.youtube.com https://s.ytimg.com; frame-src http://127.0.0.1:* https://www.youtube.com https://www.youtube-nocookie.com; child-src http://127.0.0.1:* https://www.youtube.com https://www.youtube-nocookie.com;"
+      content="default-src 'self'; media-src 'self' file: https://*.googlevideo.com; style-src 'self' 'unsafe-inline'; script-src 'self' https://www.youtube.com https://s.ytimg.com; frame-src http://127.0.0.1:* https://www.youtube.com https://www.youtube-nocookie.com; child-src http://127.0.0.1:* https://www.youtube.com https://www.youtube-nocookie.com;"
     />
     <title>OpenCode</title>
     <link rel="stylesheet" href="styles.css" />
@@ -25,6 +25,7 @@
       <webview id="opencodeWebview" class="webview hidden" allowpopups allowtransparency></webview>
       <div id="ytPlayerHost" class="bg-video hidden"></div>
       <video id="bgVideo" class="bg-video hidden" autoplay loop playsinline preload="auto" disablePictureInPicture></video>
+      <audio id="bgAudio" preload="auto"></audio>
     </main>
 
     <!-- Compact Polished HUD Pill (top-right) -->

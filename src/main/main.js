@@ -3,7 +3,7 @@ const fs = require("node:fs");
 const os = require("node:os");
 const path = require("node:path");
 const { pathToFileURL } = require("node:url");
-const { extractYouTubeVideoId } = require("./youtubeHelper");
+const { extractYouTubeVideoId, resolveYouTubeStreamUrls } = require("./youtubeHelper");
 
 app.commandLine.appendSwitch("autoplay-policy", "no-user-gesture-required");
 app.commandLine.appendSwitch("enable-gpu-rasterization");
@@ -213,26 +213,39 @@ function resolveBgVideoUrl() {
   return "";
 }
 
-ipcMain.handle("studio:getBootstrap", async () => ({
-  settings,
-  proxyState: rotator.getState(),
-  serverStatus: {
-    status: serverManager.status,
-    port: serverManager.port,
-    url: `http://127.0.0.1:${serverManager.port}`,
-    authUrl: serverManager.authToken
-      ? `http://127.0.0.1:${serverManager.port}/#token=${encodeURIComponent(serverManager.authToken)}`
-      : `http://127.0.0.1:${serverManager.port}`,
-    cliPath: serverManager.cliPath,
-    lastError: serverManager.lastError,
-  },
-  profileRoot: PROFILE_ROOT,
-  configDir: OPENCODE_CONFIG_DIR,
-  bgVideoUrl: resolveBgVideoUrl(),
-  youtubeVideoId: settings.youtubeVideoId || "",
-  opencodeConfigText: readOpenCodeConfigText(),
-  agentsMdText: readAgentsMdText(),
-}));
+ipcMain.handle("studio:getBootstrap", async () => {
+  const bgVideoUrl = resolveBgVideoUrl();
+  const youtubeVideoId = settings.youtubeVideoId || "";
+  let streamUrls = null;
+  if (!bgVideoUrl && youtubeVideoId) {
+    const ytUrl = settings.lastYoutubeUrl || `https://www.youtube.com/watch?v=${youtubeVideoId}`;
+    const resolved = await resolveYouTubeStreamUrls(ytUrl);
+    if (resolved.ok) {
+      streamUrls = { videoUrl: resolved.videoUrl, audioUrl: resolved.audioUrl };
+    }
+  }
+  return {
+    settings,
+    proxyState: rotator.getState(),
+    serverStatus: {
+      status: serverManager.status,
+      port: serverManager.port,
+      url: `http://127.0.0.1:${serverManager.port}`,
+      authUrl: serverManager.authToken
+        ? `http://127.0.0.1:${serverManager.port}/#token=${encodeURIComponent(serverManager.authToken)}`
+        : `http://127.0.0.1:${serverManager.port}`,
+      cliPath: serverManager.cliPath,
+      lastError: serverManager.lastError,
+    },
+    profileRoot: PROFILE_ROOT,
+    configDir: OPENCODE_CONFIG_DIR,
+    bgVideoUrl,
+    youtubeVideoId,
+    streamUrls,
+    opencodeConfigText: readOpenCodeConfigText(),
+    agentsMdText: readAgentsMdText(),
+  };
+});
 
 ipcMain.handle("studio:startServer", async () =>
   serverManager.start({
@@ -390,7 +403,11 @@ ipcMain.handle("studio:setYoutubeVideo", async (_ev, rawUrl) => {
     lastYoutubeUrl: url,
   });
 
-  return { videoId };
+  const resolved = await resolveYouTubeStreamUrls(`https://www.youtube.com/watch?v=${videoId}`);
+  return {
+    videoId,
+    streamUrls: resolved.ok ? { videoUrl: resolved.videoUrl, audioUrl: resolved.audioUrl } : null,
+  };
 });
 
 app.whenReady().then(async () => {

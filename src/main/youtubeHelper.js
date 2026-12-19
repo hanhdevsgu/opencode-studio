@@ -1,3 +1,5 @@
+const { execFile } = require("node:child_process");
+
 /**
  * Extract the 11-character YouTube video ID from watch, youtu.be, shorts, or embed URLs.
  */
@@ -31,6 +33,46 @@ function extractYouTubeVideoId(rawUrl) {
   return null;
 }
 
+/**
+ * Resolve direct HTTPS stream URLs for a YouTube video without downloading anything to disk.
+ */
+function resolveYouTubeStreamUrls(url, timeoutMs = 15000) {
+  return new Promise((resolve) => {
+    const args = [
+      "--no-playlist",
+      "--js-runtimes",
+      "node",
+      "-g",
+      "-f",
+      "299+140/137+140/298+140/136+140/bestvideo[vcodec^=avc1]+bestaudio[acodec^=mp4a]/best",
+      url,
+    ];
+
+    execFile("yt-dlp", args, { timeout: timeoutMs, windowsHide: true }, (err, stdout) => {
+      const urls = String(stdout || "")
+        .split(/\r?\n/)
+        .map((line) => line.trim())
+        .filter((line) => /^https?:\/\//i.test(line));
+
+      if (urls.length >= 2) {
+        resolve({ ok: true, videoUrl: urls[0], audioUrl: urls[1], reason: null });
+        return;
+      }
+      if (urls.length === 1) {
+        resolve({ ok: true, videoUrl: urls[0], audioUrl: null, reason: null });
+        return;
+      }
+      resolve({
+        ok: false,
+        videoUrl: null,
+        audioUrl: null,
+        reason: err ? err.message : "No stream URLs returned",
+      });
+    });
+  });
+}
+
 module.exports = {
   extractYouTubeVideoId,
+  resolveYouTubeStreamUrls,
 };

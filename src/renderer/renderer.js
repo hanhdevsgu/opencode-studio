@@ -1,6 +1,7 @@
 const webview = document.getElementById("opencodeWebview");
 const ytPlayerHost = document.getElementById("ytPlayerHost");
 const bgVideo = document.getElementById("bgVideo");
+const bgAudio = document.getElementById("bgAudio");
 const btnMuteToggle = document.getElementById("btnMuteToggle");
 const rngVolume = document.getElementById("rngVolume");
 const chkVideoQuick = document.getElementById("chkVideoQuick");
@@ -27,6 +28,7 @@ let currentServerUrl = "http://127.0.0.1:28900";
 let loadedWebviewUrl = "";
 let wallpaperDataUrl = "";
 let activeMediaMode = "none"; // "youtube" | "local" | "none"
+let hasSeparateAudio = false;
 let videoEnabledState = true;
 let isSeeking = false;
 let pendingResumeTime = 0;
@@ -36,7 +38,6 @@ let currentMuted = false;
 
 let ytPlayer = null;
 let ytReady = false;
-let activeYoutubeId = "";
 let ytApiLoading = false;
 let ytTicker = null;
 
@@ -152,24 +153,51 @@ function saveVideoPosition(force = false) {
   void window.studioApi.saveSettings({ videoTime: Math.floor(cur) });
 }
 
+function syncAudioToVideo(forceSeek = false) {
+  if (!hasSeparateAudio || !bgAudio.src) return;
+  if (forceSeek || Math.abs(bgAudio.currentTime - bgVideo.currentTime) > 0.35) {
+    bgAudio.currentTime = bgVideo.currentTime;
+  }
+}
+
 bgVideo.addEventListener("timeupdate", () => {
   if (activeMediaMode !== "local") return;
   updateVideoTimeDisplay();
+  syncAudioToVideo(false);
   saveVideoPosition(false);
 });
 bgVideo.addEventListener("loadedmetadata", () => {
   if (activeMediaMode !== "local") return;
   if (pendingResumeTime > 0 && Number.isFinite(bgVideo.duration) && pendingResumeTime < bgVideo.duration) {
     bgVideo.currentTime = pendingResumeTime;
+    if (hasSeparateAudio) bgAudio.currentTime = pendingResumeTime;
   }
   pendingResumeTime = 0;
   updateVideoTimeDisplay();
 });
-bgVideo.addEventListener("seeked", () => saveVideoPosition(true));
-bgVideo.addEventListener("play", updateVideoTimeDisplay);
+bgVideo.addEventListener("seeked", () => {
+  syncAudioToVideo(true);
+  saveVideoPosition(true);
+});
+bgVideo.addEventListener("play", () => {
+  updateVideoTimeDisplay();
+  if (hasSeparateAudio && bgAudio.src) {
+    syncAudioToVideo(true);
+    bgAudio.play().catch(() => {});
+  }
+});
 bgVideo.addEventListener("pause", () => {
   updateVideoTimeDisplay();
+  if (hasSeparateAudio) bgAudio.pause();
   saveVideoPosition(true);
+});
+bgVideo.addEventListener("ended", () => {
+  bgVideo.currentTime = 0;
+  if (hasSeparateAudio) bgAudio.currentTime = 0;
+  if (videoEnabledState) {
+    bgVideo.play().catch(() => {});
+    if (hasSeparateAudio) bgAudio.play().catch(() => {});
+  }
 });
 window.addEventListener("beforeunload", () => saveVideoPosition(true));
 
@@ -201,8 +229,14 @@ function applyAudioToActivePlayer() {
       ytPlayer.unMute();
     }
   }
-  bgVideo.volume = currentVolume;
-  bgVideo.muted = currentMuted;
+  if (hasSeparateAudio) {
+    bgVideo.muted = true;
+    bgAudio.volume = currentVolume;
+    bgAudio.muted = currentMuted;
+  } else {
+    bgVideo.volume = currentVolume;
+    bgVideo.muted = currentMuted;
+  }
   btnMuteToggle.textContent = currentMuted || pct === 0 ? "Mute" : `${pct}%`;
 }
 
@@ -217,7 +251,6 @@ function startYouTubeTicker() {
 }
 
 function mountYouTubePlayer(videoId, startSeconds = 0) {
-  activeYoutubeId = videoId;
   ensureYouTubeApiLoaded(() => {
     if (ytPlayer && ytReady) {
       ytPlayer.loadVideoById({ videoId, startSeconds: Math.floor(startSeconds) });
@@ -263,11 +296,28 @@ function mountYouTubePlayer(videoId, startSeconds = 0) {
           }
         },
         onError: (ev) => {
-          videoProgressText.textContent = `YouTube Player lỗi (${ev.data}) — thử video khác hoặc dùng .mp4.`;
+          videoProgressText.textContent = `YouTube Embed bị chặn (${ev.data}).`;
         },
       },
     });
   });
+}
+
+function playDirectStreams(streamUrls, resumeSec = 0) {
+  if (ytPlayer && ytReady) ytPlayer.pauseVideo();
+  ytPlayerHost.classList.add("hidden");
+  activeMediaMode = "local";
+  hasSeparateAudio = Boolean(streamUrls.audioUrl);
+  pendingResumeTime = resumeSec;
+  bgVideo.src = streamUrls.videoUrl;
+  if (streamUrls.audioUrl) {
+    bgAudio.src = streamUrls.audioUrl;
+  } else {
+    bgAudio.pause();
+    bgAudio.removeAttribute("src");
+  }
+  applyAudioToActivePlayer();
+  applyVideoEnabledState(videoEnabledState, false);
 }
 
 rngVideoSeek.addEventListener("mousedown", () => { isSeeking = true; });
@@ -287,6 +337,7 @@ rngVideoSeek.addEventListener("change", () => {
       ytPlayer.seekTo(target, true);
     } else if (activeMediaMode === "local") {
       bgVideo.currentTime = target;
+      if (hasSeparateAudio) bgAudio.currentTime = target;
     }
     saveVideoPosition(true);
   }
@@ -299,8 +350,13 @@ btnVideoPlayPause.addEventListener("click", () => {
     if (paused) ytPlayer.playVideo();
     else ytPlayer.pauseVideo();
   } else if (activeMediaMode === "local") {
-    if (paused) bgVideo.play().catch(() => {});
-    else bgVideo.pause();
+    if (paused) {
+      bgVideo.play().catch(() => {});
+      if (hasSeparateAudio) bgAudio.play().catch(() => {});
+    } else {
+      bgVideo.pause();
+      if (hasSeparateAudio) bgAudio.pause();
+    }
   }
 });
 
@@ -310,7 +366,9 @@ btnVideoReplay.addEventListener("click", () => {
     ytPlayer.playVideo();
   } else if (activeMediaMode === "local") {
     bgVideo.currentTime = 0;
+    if (hasSeparateAudio) bgAudio.currentTime = 0;
     bgVideo.play().catch(() => {});
+    if (hasSeparateAudio) bgAudio.play().catch(() => {});
   }
   saveVideoPosition(true);
 });
@@ -397,6 +455,7 @@ function applyVideoEnabledState(enabled, persist = true) {
 
   if (videoEnabledState && activeMediaMode === "youtube") {
     bgVideo.pause();
+    bgAudio.pause();
     bgVideo.classList.add("hidden");
     ytPlayerHost.classList.remove("hidden");
     if (ytPlayer && ytReady) ytPlayer.playVideo();
@@ -405,10 +464,12 @@ function applyVideoEnabledState(enabled, persist = true) {
     ytPlayerHost.classList.add("hidden");
     bgVideo.classList.remove("hidden");
     bgVideo.play().catch(() => {});
+    if (hasSeparateAudio && bgAudio.src) bgAudio.play().catch(() => {});
   } else {
     if (ytPlayer && ytReady) ytPlayer.pauseVideo();
     ytPlayerHost.classList.add("hidden");
     bgVideo.pause();
+    bgAudio.pause();
     bgVideo.classList.add("hidden");
   }
 
@@ -436,14 +497,24 @@ document.getElementById("btnDownloadYoutube").addEventListener("click", async ()
   }
   const btn = document.getElementById("btnDownloadYoutube");
   btn.disabled = true;
+  videoProgressText.textContent = "Đang lấy luồng phát trực tiếp từ YouTube...";
   try {
     const res = await window.studioApi.setYoutubeVideo(url);
-    activeMediaMode = "youtube";
-    bgVideo.pause();
-    bgVideo.removeAttribute("src");
-    applyVideoEnabledState(true, true);
-    mountYouTubePlayer(res.videoId, 0);
-    videoProgressText.textContent = `Đang phát trực tiếp qua YouTube API (${res.videoId}).`;
+    videoEnabledState = true;
+    if (res.streamUrls && res.streamUrls.videoUrl) {
+      playDirectStreams(res.streamUrls, 0);
+      videoProgressText.textContent = `Đang phát trực tiếp 1080p (${res.videoId}).`;
+    } else {
+      activeMediaMode = "youtube";
+      hasSeparateAudio = false;
+      bgVideo.pause();
+      bgAudio.pause();
+      bgVideo.removeAttribute("src");
+      bgAudio.removeAttribute("src");
+      applyVideoEnabledState(true, true);
+      mountYouTubePlayer(res.videoId, 0);
+      videoProgressText.textContent = `Đang phát qua YouTube IFrame (${res.videoId}).`;
+    }
   } catch (err) {
     videoProgressText.textContent = `Lỗi: ${err.message}`;
   } finally {
@@ -457,8 +528,12 @@ document.getElementById("btnPickVideoFile").addEventListener("click", async () =
     if (ytPlayer && ytReady) ytPlayer.pauseVideo();
     ytPlayerHost.classList.add("hidden");
     activeMediaMode = "local";
+    hasSeparateAudio = false;
     pendingResumeTime = 0;
+    bgAudio.pause();
+    bgAudio.removeAttribute("src");
     bgVideo.src = res.bgVideoUrl;
+    applyAudioToActivePlayer();
     applyVideoEnabledState(true, true);
     videoProgressText.textContent = `Đang phát file: ${res.filePath}`;
   }
@@ -497,13 +572,17 @@ rngVolume.addEventListener("input", () => {
   currentVolume = Math.min(1, Math.max(0, Number(boot.settings.videoVolume ?? 0.25)));
   currentMuted = Boolean(boot.settings.videoMuted);
   rngVolume.value = Math.round(currentVolume * 100);
-  applyAudioToActivePlayer();
 
   const resumeSec = Math.max(0, Number(boot.settings.videoTime) || 0);
+  videoEnabledState = boot.settings.videoEnabled !== false;
+
   if (boot.bgVideoUrl) {
     activeMediaMode = "local";
+    hasSeparateAudio = false;
     pendingResumeTime = resumeSec;
     bgVideo.src = boot.bgVideoUrl;
+  } else if (boot.streamUrls && boot.streamUrls.videoUrl) {
+    playDirectStreams(boot.streamUrls, resumeSec);
   } else if (boot.youtubeVideoId) {
     activeMediaMode = "youtube";
     mountYouTubePlayer(boot.youtubeVideoId, resumeSec);
@@ -511,6 +590,7 @@ rngVolume.addEventListener("input", () => {
     activeMediaMode = "none";
   }
 
-  applyVideoEnabledState(boot.settings.videoEnabled !== false && activeMediaMode !== "none", false);
+  applyAudioToActivePlayer();
+  applyVideoEnabledState(videoEnabledState && activeMediaMode !== "none", false);
   renderServerStatus(boot.serverStatus);
 })();
