@@ -386,7 +386,7 @@ webview.addEventListener("dom-ready", () => {
             const btns = Array.from(dlg.querySelectorAll("button"));
             const selectBtn = btns.find((b) => b.textContent && b.textContent.trim() === "Select folder");
             const cancelBtn = btns.find((b) => b.textContent && b.textContent.trim() === "Cancel");
-            if (selectBtn && cancelBtn && dlg.textContent && dlg.textContent.includes("Open project")) {
+            if (selectBtn && cancelBtn) {
               dlg.dataset.studioHandled = "1";
               window.__studioActiveDirDialog = dlg;
               const portal = dlg.closest("[data-kobalte-portal]") || dlg.parentElement?.parentElement || dlg.parentElement;
@@ -405,7 +405,8 @@ webview.addEventListener("dom-ready", () => {
           }
         };
         const obs = new MutationObserver(interceptWebDirPicker);
-        obs.observe(document.body, { childList: true, subtree: true });
+        obs.observe(document.documentElement, { childList: true, subtree: true });
+        interceptWebDirPicker();
 
         window.__studioApplyPickedFolder = async (folderPath) => {
           const dlg = window.__studioActiveDirDialog;
