@@ -32,6 +32,7 @@ const DEFAULT_STUDIO_SETTINGS = {
   videoOpacity: 0.28,
   videoVolume: 0.25,
   videoMuted: false,
+  videoTime: 0,
   videoPathOverride: "",
   lastYoutubeUrl: "",
 };

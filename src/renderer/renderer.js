@@ -27,6 +27,8 @@ let loadedWebviewUrl = "";
 let wallpaperDataUrl = "";
 let hasBgVideo = false;
 let isSeeking = false;
+let pendingResumeTime = 0;
+let lastSavedVideoTimeAt = 0;
 
 async function getWallpaperDataUrl() {
   if (wallpaperDataUrl) return wallpaperDataUrl;
@@ -118,10 +120,32 @@ function updateVideoTimeDisplay() {
   btnVideoPlayPause.textContent = bgVideo.paused ? "Phát tiếp" : "Tạm dừng";
 }
 
-bgVideo.addEventListener("timeupdate", updateVideoTimeDisplay);
-bgVideo.addEventListener("loadedmetadata", updateVideoTimeDisplay);
+function saveVideoPosition(force = false) {
+  if (!hasBgVideo || !Number.isFinite(bgVideo.currentTime)) return;
+  const now = Date.now();
+  if (!force && now - lastSavedVideoTimeAt < 3000) return;
+  lastSavedVideoTimeAt = now;
+  void window.studioApi.saveSettings({ videoTime: Math.floor(bgVideo.currentTime) });
+}
+
+bgVideo.addEventListener("timeupdate", () => {
+  updateVideoTimeDisplay();
+  saveVideoPosition(false);
+});
+bgVideo.addEventListener("loadedmetadata", () => {
+  if (pendingResumeTime > 0 && Number.isFinite(bgVideo.duration) && pendingResumeTime < bgVideo.duration) {
+    bgVideo.currentTime = pendingResumeTime;
+  }
+  pendingResumeTime = 0;
+  updateVideoTimeDisplay();
+});
+bgVideo.addEventListener("seeked", () => saveVideoPosition(true));
 bgVideo.addEventListener("play", updateVideoTimeDisplay);
-bgVideo.addEventListener("pause", updateVideoTimeDisplay);
+bgVideo.addEventListener("pause", () => {
+  updateVideoTimeDisplay();
+  saveVideoPosition(true);
+});
+window.addEventListener("beforeunload", () => saveVideoPosition(true));
 
 rngVideoSeek.addEventListener("mousedown", () => { isSeeking = true; });
 rngVideoSeek.addEventListener("touchstart", () => { isSeeking = true; });
@@ -232,6 +256,7 @@ window.studioApi.onAutoRotated(() => {
   syncAgentsToggleUi(Boolean(boot.settings.agentsEnabled));
 
   if (boot.bgVideoUrl) {
+    pendingResumeTime = Math.max(0, Number(boot.settings.videoTime) || 0);
     bgVideo.src = boot.bgVideoUrl;
   }
   const vOpacity = Math.min(0.65, Math.max(0.08, Number(boot.settings.videoOpacity ?? 0.28)));
@@ -292,7 +317,9 @@ document.getElementById("btnDownloadYoutube").addEventListener("click", async ()
   btn.disabled = true;
   try {
     const res = await window.studioApi.downloadYoutubeVideo(url);
+    pendingResumeTime = 0;
     bgVideo.src = res.bgVideoUrl;
+    void window.studioApi.saveSettings({ videoTime: 0 });
     applyVideoEnabledState(true, true);
     videoProgressText.textContent = "Đã đổi sang video mới thành công!";
   } catch (err) {
@@ -305,7 +332,9 @@ document.getElementById("btnDownloadYoutube").addEventListener("click", async ()
 document.getElementById("btnPickVideoFile").addEventListener("click", async () => {
   const res = await window.studioApi.pickVideoFile();
   if (res) {
+    pendingResumeTime = 0;
     bgVideo.src = res.bgVideoUrl;
+    void window.studioApi.saveSettings({ videoTime: 0 });
     applyVideoEnabledState(true, true);
     videoProgressText.textContent = `Đã chọn: ${res.filePath}`;
   }
