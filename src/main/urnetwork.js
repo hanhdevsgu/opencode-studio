@@ -657,22 +657,42 @@ class LocalProxyRelay {
         upReq.on("connect", (upRes, upSocket, upHead) => {
           this.trackSocket(upSocket);
           if (upRes.statusCode === 200) {
+            let gotBytes = Boolean(upHead && upHead.length);
+            const tunnelUpstream = this.upstream;
+            upSocket.on("data", () => {
+              gotBytes = true;
+            });
+            upSocket.on("error", () => {
+              if (!gotBytes && this.upstream === tunnelUpstream) {
+                this.onLog("[relay] upstream-dead");
+              }
+            });
+            upSocket.on("close", (hadError) => {
+              if ((hadError || !gotBytes) && this.upstream === tunnelUpstream) {
+                this.onLog("[relay] upstream-dead");
+              }
+            });
             clientSocket.write("HTTP/1.1 200 Connection Established\r\n\r\n");
             if (head && head.length) upSocket.write(head);
             if (upHead && upHead.length) clientSocket.write(upHead);
             upSocket.pipe(clientSocket);
             clientSocket.pipe(upSocket);
           } else {
+            this.onLog("[relay] upstream-dead");
             clientSocket.write(`HTTP/1.1 ${upRes.statusCode} Upstream Error\r\n\r\n`);
             clientSocket.destroy();
             upSocket.destroy();
           }
         });
         upReq.on("response", (upRes) => {
+          this.onLog("[relay] upstream-dead");
           clientSocket.write(`HTTP/1.1 ${upRes.statusCode || 502} Upstream Error\r\n\r\n`);
           clientSocket.destroy();
         });
-        upReq.on("error", () => clientSocket.destroy());
+        upReq.on("error", () => {
+          this.onLog("[relay] upstream-dead");
+          clientSocket.destroy();
+        });
         upReq.end();
         return;
       }

@@ -268,7 +268,8 @@ async function checkPublicIp() {
 const RATE_LIMIT_PATTERNS = [
   /FreeTierError|FreeUsageLimitError/i,
   /used today's free messages/i,
-  /ERR_PROXY_TUNNEL/i,
+  /ERR_PROXY_TUNNEL|\[relay\] upstream-dead/i,
+  /ECONNRESET.*fetch|Timed out waiting for response headers/i,
   /\bstatus(?:Code)?["':=\s]+429\b/i,
   /\b429\b.*(rate|limit|quota|too many|requests|exceeded)/i,
   /\b403\b.*(limit|quota|free|tier|exceeded)/i,
