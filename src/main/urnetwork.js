@@ -291,16 +291,18 @@ class UrnetworkManager {
     });
   }
 
-  async pickAvailableAccount() {
+  async pickAvailableAccount(excludeJwts = new Set()) {
     const state = this.readState();
     const now = Date.now();
-    const ready = state.accounts.find((a) => !a.cooldownUntil || Number(a.cooldownUntil) <= now);
+    const ready = state.accounts.find(
+      (a) => !excludeJwts.has(a.by_jwt) && (!a.cooldownUntil || Number(a.cooldownUntil) <= now)
+    );
     if (ready) return ready;
 
     try {
       return await this.createGuestAccount();
     } catch {
-      return state.accounts[0] || null;
+      return state.accounts.find((a) => !excludeJwts.has(a.by_jwt)) || state.accounts[0] || null;
     }
   }
 
@@ -359,9 +361,10 @@ class UrnetworkManager {
     }
   }
 
-  async rotate({ maxAttempts = 3 } = {}) {
+  async rotate({ maxAttempts = 8, cliPath = "" } = {}) {
     try {
-      let account = await this.pickAvailableAccount();
+      const exhaustedJwts = new Set();
+      let account = await this.pickAvailableAccount(exhaustedJwts);
       if (!account || !account.by_jwt) {
         return { ok: false, reason: "no URnetwork account available" };
       }
@@ -406,8 +409,9 @@ class UrnetworkManager {
           lastReason = errMsg || `HTTP ${authRes.status}`;
           if (authRes.json?.error?.client_limit_exceeded) {
             this.markAccountCooldown(jwt, 62000);
-            const nextAcc = await this.pickAvailableAccount();
-            if (nextAcc && nextAcc.by_jwt !== jwt && (!nextAcc.cooldownUntil || nextAcc.cooldownUntil <= Date.now())) {
+            exhaustedJwts.add(jwt);
+            const nextAcc = await this.pickAvailableAccount(exhaustedJwts);
+            if (nextAcc && !exhaustedJwts.has(nextAcc.by_jwt) && (!nextAcc.cooldownUntil || nextAcc.cooldownUntil <= Date.now())) {
               jwt = nextAcc.by_jwt;
               continue;
             }
@@ -431,15 +435,26 @@ class UrnetworkManager {
           continue;
         }
 
+        if (this.readState().accounts.length < 5) {
+          void this.createGuestAccountViaProxy(proxyUrl);
+        }
+
+        if (cliPath) {
+          const quotaCheck = await probeOpencodeCliQuota(proxyUrl, cliPath, 15000);
+          if (!quotaCheck.ok) {
+            lastReason = `${loc.name || loc.country_code} ${quotaCheck.reason}`;
+            this.onLog(`[urnetwork] skipping ${loc.name || loc.country_code}: ${quotaCheck.reason}`);
+            await this.removeClient(jwt, clientId);
+            continue;
+          }
+        }
+
         this.activeJwt = jwt;
         this.activeClientId = clientId;
         this.activeProxyUrl = proxyUrl;
         this.lastLocationId = loc.location_id;
         this.lastLocationName = loc.name || loc.country_code || "residential";
         this.onLog(`[urnetwork] connected via ${this.lastLocationName}`);
-        if (this.readState().accounts.length < 4) {
-          void this.createGuestAccountViaProxy(proxyUrl);
-        }
         return {
           ok: true,
           httpUrl: proxyUrl,

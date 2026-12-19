@@ -101,7 +101,8 @@ async function performRotationByStrategy() {
   }
 
   if (strategy === "warp" || (strategy === "proxy-then-warp" && (!settings.proxyEnabled || rotator.proxies.length === 0))) {
-    const urRes = await urnetwork.rotate({ maxAttempts: 3 });
+    const cliPath = resolveOpenCodeCliPath(settings.cliPathOverride);
+    const urRes = await urnetwork.rotate({ maxAttempts: 8, cliPath });
     if (urRes.ok) {
       activeBuiltInWarpUrl = urRes.httpUrl;
       const snap = ipTokenTracker.onIpRotated();
