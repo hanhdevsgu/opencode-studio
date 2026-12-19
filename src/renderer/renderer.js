@@ -389,9 +389,16 @@ webview.addEventListener("dom-ready", () => {
             if (selectBtn && cancelBtn && dlg.textContent && dlg.textContent.includes("Open project")) {
               dlg.dataset.studioHandled = "1";
               window.__studioActiveDirDialog = dlg;
-              dlg.style.opacity = "0";
-              dlg.style.pointerEvents = "none";
-              if (dlg.parentElement) dlg.parentElement.style.opacity = "0";
+              const portal = dlg.closest("[data-kobalte-portal]") || dlg.parentElement?.parentElement || dlg.parentElement;
+              const hideEl = (el) => {
+                if (!el) return;
+                el.style.opacity = "0";
+                el.style.visibility = "hidden";
+                el.style.pointerEvents = "none";
+              };
+              hideEl(portal);
+              hideEl(dlg.parentElement);
+              hideEl(dlg);
               console.debug("__STUDIO_OPEN_PROJECT__");
               break;
             }
