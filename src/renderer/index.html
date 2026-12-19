@@ -67,6 +67,12 @@
         <input type="checkbox" id="chkAgentsQuick" />
         <span class="slider"></span>
       </label>
+
+      <div class="pill-sep"></div>
+
+      <button id="btnOpenApiKeysModal" class="pill-btn" title="Dán danh sách API Key (mỗi dòng 1 key) hoặc nạp file .txt">
+        API Key
+      </button>
     </div>
 
     <!-- Token & IP Popover (matches OpenCode Infinite layout) -->
@@ -188,6 +194,40 @@
             <span id="agentsSaveMsg" class="muted"></span>
           </div>
           <button id="btnSaveAgentsAll" class="btn btn-primary">Lưu .md &amp; Áp Dụng</button>
+        </footer>
+      </div>
+    </div>
+
+    <!-- Modal: API Keys Pool -->
+    <div id="modalApiKeys" class="modal-backdrop hidden">
+      <div class="modal glass">
+        <header class="modal-header">
+          <div class="modal-title-wrap">
+            <h2>API Keys</h2>
+            <p class="muted">Dán mỗi dòng 1 API key (oc_sk_... hoặc sk-or-v1-...) hoặc nạp file .txt.</p>
+          </div>
+          <div class="header-actions">
+            <button class="btn btn-ghost modal-close" data-close="modalApiKeys">Đóng</button>
+          </div>
+        </header>
+
+        <div class="modal-body">
+          <textarea
+            id="txtApiKeys"
+            class="agents-editor"
+            rows="14"
+            spellcheck="false"
+            placeholder="oc_sk_...&#10;oc_sk_...&#10;sk-or-v1-..."
+          ></textarea>
+        </div>
+
+        <footer class="modal-footer">
+          <div class="header-actions">
+            <button id="btnLoadApiKeysFile" class="btn btn-ghost">Nạp file .txt...</button>
+            <button id="btnClearApiKeys" class="btn btn-ghost">Xóa Trắng</button>
+            <span id="apiKeysSaveMsg" class="muted"></span>
+          </div>
+          <button id="btnSaveApiKeysAll" class="btn btn-primary">Lưu &amp; Áp Dụng</button>
         </footer>
       </div>
     </div>

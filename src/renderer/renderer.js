@@ -64,6 +64,7 @@ function closeModal(id) {
 
 document.getElementById("btnOpenVideoModal").addEventListener("click", () => openModal("modalVideo"));
 document.getElementById("btnOpenAgentsModal").addEventListener("click", () => openModal("modalAgents"));
+document.getElementById("btnOpenApiKeysModal").addEventListener("click", () => openModal("modalApiKeys"));
 
 for (const btn of document.querySelectorAll(".modal-close")) {
   btn.addEventListener("click", () => closeModal(btn.dataset.close));
@@ -721,6 +722,28 @@ document.getElementById("btnSaveAgentsAll").addEventListener("click", async () =
   closeModal("modalAgents");
 });
 
+const txtApiKeys = document.getElementById("txtApiKeys");
+const apiKeysSaveMsg = document.getElementById("apiKeysSaveMsg");
+
+document.getElementById("btnLoadApiKeysFile").addEventListener("click", async () => {
+  const picked = await window.studioApi.pickApiKeysFile();
+  if (picked) {
+    txtApiKeys.value = picked.content;
+    apiKeysSaveMsg.textContent = `Đã nạp file: ${picked.filePath}`;
+  }
+});
+
+document.getElementById("btnClearApiKeys").addEventListener("click", () => {
+  txtApiKeys.value = "";
+  apiKeysSaveMsg.textContent = "Đã xóa trắng ô nhập";
+});
+
+document.getElementById("btnSaveApiKeysAll").addEventListener("click", async () => {
+  const res = await window.studioApi.saveApiKeys(txtApiKeys.value);
+  apiKeysSaveMsg.textContent = `Đã lưu ${res?.count ?? 0} API key`;
+  closeModal("modalApiKeys");
+});
+
 function renderTokenStats(snap) {
   if (!snap || !snap.allTime || !snap.currentIp) return;
   lblTokenStats.textContent = snap.pillLabel;
@@ -913,6 +936,7 @@ rngVolume.addEventListener("input", () => {
 (async () => {
   const boot = await window.studioApi.getBootstrap();
   txtAgentsMd.value = boot.agentsMdText || "";
+  txtApiKeys.value = boot.settings.apiKeysRaw || "";
   syncAgentsToggleUi(Boolean(boot.settings.agentsEnabled));
 
   const vOpacity = Math.min(1, Math.max(0.05, Number(boot.settings.videoOpacity ?? 0.28)));

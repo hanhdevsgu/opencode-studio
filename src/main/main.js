@@ -43,6 +43,7 @@ const { UrnetworkManager, LocalProxyRelay, probeHttpConnect } = require("./urnet
 const { PublicProxyPool, verifyProxyForOpenCode } = require("./publicProxyPool");
 const { PsiphonManager } = require("./psiphonTunnel");
 const { checkGitAutoUpdate } = require("./gitAutoUpdate");
+const { parseApiKeyList, applyApiKeyToOpenCodeConfig } = require("./apiKeyPool");
 
 let mainWindow = null;
 let autoRotateTimer = null;
@@ -312,13 +313,24 @@ async function handleAutoRotateOnLimit(triggerLine) {
   rateLimitGuard.markStart();
   try {
     pushLog(`[auto-rotate] limit detected: ${triggerLine}`);
+    const keys = parseApiKeyList(settings.apiKeysRaw);
+    let keyRotated = false;
+    if (keys.length >= 2) {
+      const nextIdx = (Number(settings.apiKeyIndex || 0) + 1) % keys.length;
+      settings = writeStudioSettings({ ...settings, apiKeyIndex: nextIdx });
+      const cfgPath = path.join(PROFILE_ROOT, "config", "opencode", "opencode.json");
+      const active = applyApiKeyToOpenCodeConfig(cfgPath, settings.apiKeysRaw, nextIdx);
+      pushLog(`[auto-rotate] rotated API key #${nextIdx + 1}/${keys.length} (${active.provider})`);
+      keyRotated = true;
+    }
+
     const summary = await performRotationByStrategy();
     const hasRotatedRoute = Boolean(activeBuiltInWarpUrl) || (settings.proxyEnabled && rotator.proxies.length > 0);
-    if (!hasRotatedRoute) {
+    if (!hasRotatedRoute && !keyRotated) {
       pushLog(`[auto-rotate] rotation did not find a clean route (${summary}); skipping auto-continue.`);
       return;
     }
-    const usingRelay = Boolean(activeRelayUrl) && !(settings.proxyEnabled && rotator.proxies.length > 0);
+    const usingRelay = !keyRotated && Boolean(activeRelayUrl) && !(settings.proxyEnabled && rotator.proxies.length > 0);
     if (usingRelay) {
       pushLog(`[auto-rotate] hot-switched relay (${summary}), no server restart needed.`);
     } else {
@@ -634,6 +646,40 @@ ipcMain.handle("studio:pickAgentsFile", async () => {
   const res = await dialog.showOpenDialog(mainWindow, {
     title: "Select AGENTS.md / Prompt File",
     filters: [{ name: "Markdown / Text", extensions: ["md", "txt"] }],
+    properties: ["openFile"],
+  });
+  if (res.canceled || !res.filePaths.length) return null;
+  const filePath = res.filePaths[0];
+  return {
+    filePath,
+    content: fs.readFileSync(filePath, "utf8"),
+  };
+});
+
+ipcMain.handle("studio:saveApiKeys", async (_ev, rawText) => {
+  const apiKeysRaw = String(rawText || "");
+  const keys = parseApiKeyList(apiKeysRaw);
+  settings = writeStudioSettings({
+    ...settings,
+    apiKeysRaw,
+    apiKeyIndex: 0,
+  });
+  const cfgPath = path.join(PROFILE_ROOT, "config", "opencode", "opencode.json");
+  const active = applyApiKeyToOpenCodeConfig(cfgPath, apiKeysRaw, 0);
+  await serverManager.start({
+    port: settings.port,
+    cliPathOverride: settings.cliPathOverride,
+    proxyRotator: getEffectiveProxyRotator(),
+    forceRestart: true,
+  });
+  pushLog(`[studio] saved ${keys.length} API keys (active=${active.provider || "none"})`);
+  return { count: keys.length, activeProvider: active.provider || "" };
+});
+
+ipcMain.handle("studio:pickApiKeysFile", async () => {
+  const res = await dialog.showOpenDialog(mainWindow, {
+    title: "Chọn file API Keys (.txt)",
+    filters: [{ name: "Text", extensions: ["txt"] }],
     properties: ["openFile"],
   });
   if (res.canceled || !res.filePaths.length) return null;
