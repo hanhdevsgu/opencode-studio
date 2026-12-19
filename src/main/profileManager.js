@@ -60,6 +60,8 @@ function getIsolatedXdgEnv(baseEnv = process.env) {
   ensureProfileDirs();
   return {
     ...baseEnv,
+    HOME: PROFILE_ROOT,
+    USERPROFILE: PROFILE_ROOT,
     XDG_CONFIG_HOME: CONFIG_HOME,
     XDG_DATA_HOME: DATA_HOME,
     XDG_CACHE_HOME: CACHE_HOME,
