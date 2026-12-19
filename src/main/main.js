@@ -59,7 +59,7 @@ const rotator = new ProxyRotator(parseProxyList(settings.proxiesRaw).valid);
 rotator.setEnabled(settings.proxyEnabled);
 rotator.setMode(settings.rotationMode);
 
-const rateLimitGuard = new AutoRotateGuard(6000);
+const rateLimitGuard = new AutoRotateGuard(3000);
 const ipTokenTracker = new IpTokenTracker();
 const warpTunnel = new WarpTunnelManager({
   profileRoot: PROFILE_ROOT,

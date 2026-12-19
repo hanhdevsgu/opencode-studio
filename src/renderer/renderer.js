@@ -810,41 +810,35 @@ window.studioApi.onAutoRotated(() => {
   setTimeout(() => {
     webview
       .executeJavaScript(`
-        (() => {
-          const btns = [...document.querySelectorAll("button")];
-          const retry = btns.find((b) => b.textContent && /^retry$/i.test(b.textContent.trim()) && !b.disabled);
-          if (retry) {
-            retry.click();
-            return "clicked-retry";
-          }
-          const prompt =
-            document.querySelector("textarea[placeholder*='Ask']") ||
-            document.querySelector("[data-component='prompt-input'] [contenteditable='true']") ||
-            document.querySelector("form textarea") ||
-            document.querySelector("textarea");
-          if (!prompt) return "no-prompt";
-          const textToSend = "tiep tuc";
-          prompt.focus();
-          if (prompt.tagName === "TEXTAREA" || prompt.tagName === "INPUT") {
-            const setter = Object.getOwnPropertyDescriptor(window.HTMLTextAreaElement.prototype, "value")?.set;
-            if (setter) setter.call(prompt, textToSend);
-            else prompt.value = textToSend;
-            prompt.dispatchEvent(new InputEvent("input", { data: textToSend, inputType: "insertText", bubbles: true }));
-          } else {
-            prompt.textContent = textToSend;
-            prompt.dispatchEvent(new InputEvent("input", { data: textToSend, inputType: "insertText", bubbles: true }));
-          }
-          setTimeout(() => {
-            const sendBtn =
-              prompt.closest("form")?.querySelector("button[type='submit']") ||
-              [...document.querySelectorAll("button[type='submit']")].find((b) => !b.disabled);
-            if (sendBtn && !sendBtn.disabled) {
-              sendBtn.click();
-            } else {
-              prompt.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", code: "Enter", keyCode: 13, which: 13, bubbles: true }));
+        (async () => {
+          try {
+            const btns = [...document.querySelectorAll("button")];
+            const retry = btns.find((b) => b.textContent && /^retry$/i.test(b.textContent.trim()) && !b.disabled);
+            if (retry) {
+              retry.click();
+              return "clicked-retry";
             }
-          }, 120);
-          return "sent-continue";
+            let sessionId = "";
+            const m = window.location.pathname.match(/\\/(ses_[^/?#]+)/);
+            if (m) {
+              sessionId = m[1];
+            } else {
+              const sRes = await fetch("/api/session");
+              if (sRes.ok) {
+                const sJson = await sRes.json();
+                sessionId = sJson?.data?.[0]?.id || "";
+              }
+            }
+            if (!sessionId) return "no-session";
+            const pRes = await fetch("/api/session/" + encodeURIComponent(sessionId) + "/prompt", {
+              method: "POST",
+              headers: { "Content-Type": "application/json" },
+              body: JSON.stringify({ text: "tiep tuc" }),
+            });
+            return "prompt-" + pRes.status;
+          } catch (e) {
+            return "err:" + (e && e.message ? e.message : e);
+          }
         })()
       `)
       .catch(() => {});
