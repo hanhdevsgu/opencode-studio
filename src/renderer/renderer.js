@@ -729,7 +729,7 @@ document.getElementById("btnLoadApiKeysFile").addEventListener("click", async ()
   const picked = await window.studioApi.pickApiKeysFile();
   if (picked) {
     txtApiKeys.value = picked.content;
-    apiKeysSaveMsg.textContent = `Đã nạp file: ${picked.filePath}`;
+    apiKeysSaveMsg.textContent = `Đã lọc & nạp ${picked.count ?? 0} API key từ: ${picked.filePath}`;
   }
 });
 
@@ -740,6 +740,9 @@ document.getElementById("btnClearApiKeys").addEventListener("click", () => {
 
 document.getElementById("btnSaveApiKeysAll").addEventListener("click", async () => {
   const res = await window.studioApi.saveApiKeys(txtApiKeys.value);
+  if (typeof res?.cleanedText === "string") {
+    txtApiKeys.value = res.cleanedText;
+  }
   apiKeysSaveMsg.textContent = `Đã lưu ${res?.count ?? 0} API key`;
   closeModal("modalApiKeys");
 });

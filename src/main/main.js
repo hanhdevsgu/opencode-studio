@@ -657,8 +657,8 @@ ipcMain.handle("studio:pickAgentsFile", async () => {
 });
 
 ipcMain.handle("studio:saveApiKeys", async (_ev, rawText) => {
-  const apiKeysRaw = String(rawText || "");
-  const keys = parseApiKeyList(apiKeysRaw);
+  const keys = parseApiKeyList(rawText);
+  const apiKeysRaw = keys.join("\n");
   settings = writeStudioSettings({
     ...settings,
     apiKeysRaw,
@@ -673,7 +673,7 @@ ipcMain.handle("studio:saveApiKeys", async (_ev, rawText) => {
     forceRestart: true,
   });
   pushLog(`[studio] saved ${keys.length} API keys (active=${active.provider || "none"})`);
-  return { count: keys.length, activeProvider: active.provider || "" };
+  return { count: keys.length, cleanedText: apiKeysRaw, activeProvider: active.provider || "" };
 });
 
 ipcMain.handle("studio:pickApiKeysFile", async () => {
@@ -684,9 +684,12 @@ ipcMain.handle("studio:pickApiKeysFile", async () => {
   });
   if (res.canceled || !res.filePaths.length) return null;
   const filePath = res.filePaths[0];
+  const raw = fs.readFileSync(filePath, "utf8");
+  const keys = parseApiKeyList(raw);
   return {
     filePath,
-    content: fs.readFileSync(filePath, "utf8"),
+    content: keys.join("\n"),
+    count: keys.length,
   };
 });
 

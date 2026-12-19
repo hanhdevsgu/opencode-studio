@@ -7,8 +7,9 @@ function parseApiKeyList(rawText) {
   for (const rawLine of String(rawText || "").split(/\r?\n/)) {
     const trimmed = rawLine.trim();
     if (!trimmed || trimmed.startsWith("#") || trimmed.startsWith("//")) continue;
-    const token = trimmed.split(/[\s,;]+/)[0] || "";
-    if (!/^(?:oc_sk_|sk-or-v1-|sk-)[A-Za-z0-9_-]{12,}$/.test(token)) continue;
+    const match = trimmed.match(/\b((?:oc_sk_|sk-or-v1-|sk-)[A-Za-z0-9_-]{12,})\b/);
+    if (!match) continue;
+    const token = match[1];
     if (seen.has(token)) continue;
     seen.add(token);
     keys.push(token);
