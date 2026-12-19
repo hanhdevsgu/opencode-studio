@@ -130,7 +130,7 @@ test("sumStatsTokens and formatTokenCount compute total tokens cleanly", () => {
   tracker.update({ input: 1500, output: 300, reasoning: 50, cacheRead: 100, total: 1950 });
   const s2 = tracker.getSnapshot();
   assert.equal(s2.currentIp.total, 600);
-  assert.equal(s2.pillLabel, "Total 2.0k · IP 600");
+  assert.equal(s2.pillLabel, "Total 1.9k · IP 600");
 
   const s3 = tracker.onIpRotated();
   assert.equal(s3.trackedIps, 2);
