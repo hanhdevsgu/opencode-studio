@@ -191,7 +191,7 @@ function createWindow() {
     minWidth: 1080,
     minHeight: 720,
     backgroundColor: "#0b0d12",
-    title: "OpenCode Studio",
+    title: "OpenCode",
     icon: path.join(__dirname, "..", "renderer", "assets", "opencode-icon.png"),
     webPreferences: {
       preload: path.join(__dirname, "preload.js"),
