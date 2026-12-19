@@ -50,6 +50,17 @@
             <div id="publicIpText" class="status-meta">IP: Not checked</div>
           </div>
 
+          <div class="status-card">
+            <div class="status-label">Global AGENTS.md</div>
+            <label class="switch-row">
+              <span id="sidebarAgentsLabel" class="status-value">OFF</span>
+              <span class="switch">
+                <input type="checkbox" id="chkSidebarAgents" />
+                <span class="slider"></span>
+              </span>
+            </label>
+          </div>
+
           <div class="quick-actions">
             <button id="btnQuickRotate" class="btn btn-accent">Rotate IP</button>
             <button id="btnRestartServer" class="btn btn-ghost">Restart Server</button>
@@ -95,6 +106,20 @@
           <div class="grid-two">
             <div class="card glass">
               <h2>Proxy Pool Settings</h2>
+              <label class="toggle-row">
+                <input type="checkbox" id="chkAutoRotateOnLimit" />
+                <span>Auto-Rotate IP on Rate Limit (429 / 403 / FreeTierError)</span>
+              </label>
+
+              <label class="field">
+                <span>Auto-Rotate Strategy</span>
+                <select id="selAutoRotateStrategy">
+                  <option value="warp">Cloudflare WARP (Auto Disconnect &amp; Reconnect)</option>
+                  <option value="proxy">Proxy Pool (HTTP / SOCKS5)</option>
+                  <option value="proxy-then-warp">Proxy Pool first, fallback to WARP</option>
+                </select>
+              </label>
+
               <label class="toggle-row">
                 <input type="checkbox" id="chkProxyEnabled" />
                 <span>Enable Proxy Routing for OpenCode</span>
@@ -186,13 +211,23 @@
             </div>
 
             <div class="card glass">
-              <h2>Global AGENTS.md (This App Only)</h2>
+              <div class="card-head-row">
+                <h2>Global AGENTS.md (This App Only)</h2>
+                <label class="switch-row">
+                  <span id="agentsToggleLabel" class="muted">OFF</span>
+                  <span class="switch">
+                    <input type="checkbox" id="chkAgentsEnabled" />
+                    <span class="slider"></span>
+                  </span>
+                </label>
+              </div>
               <label class="field">
-                <span>Instructions loaded only for OpenCode Studio</span>
-                <textarea id="txtAgentsMd" rows="16" spellcheck="false" placeholder="Optional AGENTS.md instructions..."></textarea>
+                <span>Paste or load .md/.txt file (draft is preserved when toggled OFF)</span>
+                <textarea id="txtAgentsMd" rows="15" spellcheck="false" placeholder="Optional AGENTS.md instructions..."></textarea>
               </label>
               <div class="card-actions">
-                <button id="btnSaveAgents" class="btn btn-primary">Save AGENTS.md</button>
+                <button id="btnLoadAgentsFile" class="btn btn-ghost">Load File...</button>
+                <button id="btnSaveAgents" class="btn btn-primary">Save &amp; Apply</button>
                 <span id="agentsSaveMsg" class="muted"></span>
               </div>
             </div>

@@ -9,6 +9,8 @@ const DATA_HOME = path.join(PROFILE_ROOT, "data");
 const CACHE_HOME = path.join(PROFILE_ROOT, "cache");
 const STATE_HOME = path.join(PROFILE_ROOT, "state");
 const STUDIO_SETTINGS_PATH = path.join(PROFILE_ROOT, "studio-settings.json");
+const AGENTS_DRAFT_PATH = path.join(PROFILE_ROOT, "agents-draft.md");
+const ACTIVE_AGENTS_PATH = path.join(OPENCODE_CONFIG_DIR, "AGENTS.md");
 
 const DEFAULT_OPENCODE_CONFIG = {
   $schema: "https://opencode.ai/config.json",
@@ -17,9 +19,12 @@ const DEFAULT_OPENCODE_CONFIG = {
 const DEFAULT_STUDIO_SETTINGS = {
   port: 28900,
   autoRotateSeconds: 0,
+  autoRotateOnLimit: true,
+  autoRotateStrategy: "warp",
   rotationMode: "round-robin",
   proxyEnabled: false,
   proxiesRaw: "",
+  agentsEnabled: false,
   cliPathOverride: "",
 };
 
@@ -33,6 +38,9 @@ function ensureProfileDirs() {
   }
   if (!fs.existsSync(STUDIO_SETTINGS_PATH)) {
     fs.writeFileSync(STUDIO_SETTINGS_PATH, JSON.stringify(DEFAULT_STUDIO_SETTINGS, null, 2) + "\n", "utf8");
+  }
+  if (!fs.existsSync(AGENTS_DRAFT_PATH) && fs.existsSync(ACTIVE_AGENTS_PATH)) {
+    fs.copyFileSync(ACTIVE_AGENTS_PATH, AGENTS_DRAFT_PATH);
   }
 }
 
@@ -77,19 +85,33 @@ function writeOpenCodeConfigText(text) {
 
 function readAgentsMdText() {
   ensureProfileDirs();
-  const p = path.join(OPENCODE_CONFIG_DIR, "AGENTS.md");
-  if (!fs.existsSync(p)) return "";
-  return fs.readFileSync(p, "utf8");
+  if (fs.existsSync(AGENTS_DRAFT_PATH)) {
+    return fs.readFileSync(AGENTS_DRAFT_PATH, "utf8");
+  }
+  if (fs.existsSync(ACTIVE_AGENTS_PATH)) {
+    return fs.readFileSync(ACTIVE_AGENTS_PATH, "utf8");
+  }
+  return "";
 }
 
-function writeAgentsMdText(text) {
+function syncActiveAgentsMd(enabled, text) {
   ensureProfileDirs();
-  const p = path.join(OPENCODE_CONFIG_DIR, "AGENTS.md");
-  if (!text || !text.trim()) {
-    if (fs.existsSync(p)) fs.unlinkSync(p);
-    return;
+  if (typeof text === "string") {
+    fs.writeFileSync(AGENTS_DRAFT_PATH, text, "utf8");
   }
-  fs.writeFileSync(p, text, "utf8");
+  const content = typeof text === "string" ? text : readAgentsMdText();
+  if (enabled && content.trim()) {
+    fs.writeFileSync(ACTIVE_AGENTS_PATH, content, "utf8");
+    return true;
+  }
+  if (fs.existsSync(ACTIVE_AGENTS_PATH)) {
+    fs.unlinkSync(ACTIVE_AGENTS_PATH);
+  }
+  return false;
+}
+
+function writeAgentsMdText(text, enabled = true) {
+  return syncActiveAgentsMd(enabled, text);
 }
 
 module.exports = {
@@ -103,4 +125,5 @@ module.exports = {
   writeOpenCodeConfigText,
   readAgentsMdText,
   writeAgentsMdText,
+  syncActiveAgentsMd,
 };

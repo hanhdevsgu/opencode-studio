@@ -242,8 +242,47 @@ async function checkPublicIp() {
   }
 }
 
+const RATE_LIMIT_PATTERNS = [
+  /FreeTierError/i,
+  /\b429\b.*(rate|limit|quota|too many)/i,
+  /\b403\b.*(limit|quota|free|tier|exceeded)/i,
+  /rate[_ -]?limit/i,
+  /quota[_ -]?exceeded/i,
+  /daily.*limit/i,
+  /too many requests/i,
+];
+
+function isRateLimitLogLine(line) {
+  if (typeof line !== "string" || !line) return false;
+  return RATE_LIMIT_PATTERNS.some((re) => re.test(line));
+}
+
+class AutoRotateGuard {
+  constructor(cooldownMs = 20000) {
+    this.cooldownMs = cooldownMs;
+    this.lastTriggeredAt = 0;
+    this.inFlight = false;
+  }
+
+  canTrigger(now = Date.now()) {
+    if (this.inFlight) return false;
+    return now - this.lastTriggeredAt >= this.cooldownMs;
+  }
+
+  markStart(now = Date.now()) {
+    this.inFlight = true;
+    this.lastTriggeredAt = now;
+  }
+
+  markEnd() {
+    this.inFlight = false;
+  }
+}
+
 module.exports = {
   ProxyRotator,
+  AutoRotateGuard,
+  isRateLimitLogLine,
   parseProxyList,
   maskProxyUrl,
   probeProxyTcp,

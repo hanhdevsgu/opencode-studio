@@ -1,9 +1,12 @@
 const { app, BrowserWindow, dialog, ipcMain, shell } = require("electron");
+const fs = require("node:fs");
 const path = require("node:path");
 const {
+  AutoRotateGuard,
   ProxyRotator,
   checkPublicIp,
   getWarpStatus,
+  isRateLimitLogLine,
   maskProxyUrl,
   parseProxyList,
   probeProxyTcp,
@@ -16,7 +19,7 @@ const {
   readAgentsMdText,
   readOpenCodeConfigText,
   readStudioSettings,
-  writeAgentsMdText,
+  syncActiveAgentsMd,
   writeOpenCodeConfigText,
   writeStudioSettings,
 } = require("./profileManager");
@@ -27,9 +30,13 @@ const logBuffer = [];
 const MAX_LOGS = 400;
 
 let settings = readStudioSettings();
+syncActiveAgentsMd(Boolean(settings.agentsEnabled));
+
 const rotator = new ProxyRotator(parseProxyList(settings.proxiesRaw).valid);
 rotator.setEnabled(settings.proxyEnabled);
 rotator.setMode(settings.rotationMode);
+
+const rateLimitGuard = new AutoRotateGuard(20000);
 
 function pushLog(line) {
   logBuffer.push(line);
@@ -38,6 +45,49 @@ function pushLog(line) {
   }
   if (mainWindow && !mainWindow.isDestroyed()) {
     mainWindow.webContents.send("studio:log", line);
+  }
+  if (settings.autoRotateOnLimit && isRateLimitLogLine(line) && rateLimitGuard.canTrigger()) {
+    void handleAutoRotateOnLimit(line);
+  }
+}
+
+async function performRotationByStrategy() {
+  const strategy = settings.autoRotateStrategy || "warp";
+  const details = [];
+
+  if ((strategy === "proxy" || strategy === "proxy-then-warp") && settings.proxyEnabled && rotator.proxies.length > 0) {
+    const next = rotator.rotate();
+    broadcastProxyState();
+    details.push(`proxy -> ${maskProxyUrl(next)}`);
+  }
+
+  if (strategy === "warp" || (strategy === "proxy-then-warp" && (!settings.proxyEnabled || rotator.proxies.length === 0))) {
+    const res = await rotateWarp();
+    details.push(`warp -> ${res.ok ? "reconnected" : res.output}`);
+  }
+
+  return details.join(" | ") || "no active rotation target";
+}
+
+async function handleAutoRotateOnLimit(triggerLine) {
+  rateLimitGuard.markStart();
+  try {
+    pushLog(`[auto-rotate] limit detected: ${triggerLine}`);
+    const summary = await performRotationByStrategy();
+    pushLog(`[auto-rotate] rotated (${summary}), restarting server...`);
+    await serverManager.start({
+      port: settings.port,
+      cliPathOverride: settings.cliPathOverride,
+      proxyRotator: rotator,
+    });
+    if (mainWindow && !mainWindow.isDestroyed()) {
+      mainWindow.webContents.send("studio:autoRotated", {
+        summary,
+        at: new Date().toISOString(),
+      });
+    }
+  } finally {
+    rateLimitGuard.markEnd();
   }
 }
 
@@ -62,16 +112,21 @@ function configureAutoRotateTimer() {
     autoRotateTimer = null;
   }
   const sec = Number(settings.autoRotateSeconds) || 0;
-  if (sec > 0 && settings.proxyEnabled && rotator.proxies.length > 1) {
+  if (sec > 0) {
     autoRotateTimer = setInterval(async () => {
-      const next = rotator.rotate();
-      pushLog(`[rotator] auto-rotated to ${maskProxyUrl(next)}`);
-      broadcastProxyState();
-      await serverManager.start({
-        port: settings.port,
-        cliPathOverride: settings.cliPathOverride,
-        proxyRotator: rotator,
-      });
+      if (!rateLimitGuard.canTrigger()) return;
+      rateLimitGuard.markStart();
+      try {
+        const summary = await performRotationByStrategy();
+        pushLog(`[rotator] scheduled rotation: ${summary}`);
+        await serverManager.start({
+          port: settings.port,
+          cliPathOverride: settings.cliPathOverride,
+          proxyRotator: rotator,
+        });
+      } finally {
+        rateLimitGuard.markEnd();
+      }
     }, sec * 1000);
   }
 }
@@ -155,16 +210,13 @@ ipcMain.handle("studio:saveSettings", async (_ev, next) => {
 });
 
 ipcMain.handle("studio:rotateProxy", async () => {
-  const next = rotator.rotate();
-  broadcastProxyState();
-  if (next && settings.proxyEnabled) {
-    pushLog(`[rotator] switched active proxy to ${maskProxyUrl(next)}`);
-    await serverManager.start({
-      port: settings.port,
-      cliPathOverride: settings.cliPathOverride,
-      proxyRotator: rotator,
-    });
-  }
+  const summary = await performRotationByStrategy();
+  pushLog(`[rotator] manual rotation: ${summary}`);
+  await serverManager.start({
+    port: settings.port,
+    cliPathOverride: settings.cliPathOverride,
+    proxyRotator: rotator,
+  });
   return rotator.getState();
 });
 
@@ -193,10 +245,27 @@ ipcMain.handle("studio:saveOpenCodeConfig", async (_ev, text) => {
   return true;
 });
 
-ipcMain.handle("studio:saveAgentsMd", async (_ev, text) => {
-  writeAgentsMdText(text);
-  pushLog("[studio] saved AGENTS.md");
-  return true;
+ipcMain.handle("studio:saveAgentsMd", async (_ev, payload) => {
+  const text = typeof payload === "string" ? payload : payload.text;
+  const enabled = typeof payload === "object" && payload !== null ? Boolean(payload.enabled) : true;
+  settings = writeStudioSettings({ ...settings, agentsEnabled: enabled });
+  const active = syncActiveAgentsMd(enabled, text);
+  pushLog(`[studio] AGENTS.md ${active ? "enabled & saved" : "disabled (draft saved)"}`);
+  return { active, enabled };
+});
+
+ipcMain.handle("studio:pickAgentsFile", async () => {
+  const res = await dialog.showOpenDialog(mainWindow, {
+    title: "Select AGENTS.md / Prompt File",
+    filters: [{ name: "Markdown / Text", extensions: ["md", "txt"] }],
+    properties: ["openFile"],
+  });
+  if (res.canceled || !res.filePaths.length) return null;
+  const filePath = res.filePaths[0];
+  return {
+    filePath,
+    content: fs.readFileSync(filePath, "utf8"),
+  };
 });
 
 ipcMain.handle("studio:openExternalUrl", async (_ev, url) => {

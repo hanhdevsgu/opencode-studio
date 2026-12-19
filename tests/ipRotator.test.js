@@ -1,6 +1,12 @@
 const test = require("node:test");
 const assert = require("node:assert/strict");
-const { ProxyRotator, parseProxyList, maskProxyUrl } = require("../src/main/ipRotator");
+const {
+  ProxyRotator,
+  AutoRotateGuard,
+  isRateLimitLogLine,
+  parseProxyList,
+  maskProxyUrl,
+} = require("../src/main/ipRotator");
 
 test("parseProxyList validates, normalizes, deduplicates, and separates invalid entries", () => {
   const input = [
@@ -55,4 +61,21 @@ test("ProxyRotator rotates round-robin and builds clean proxy env", () => {
   const envOff = rotator.buildEnv({ HTTP_PROXY: "stale", PATH: "x" });
   assert.equal(envOff.HTTP_PROXY, undefined);
   assert.equal(envOff.HTTPS_PROXY, undefined);
+});
+
+test("isRateLimitLogLine detects free-tier/rate-limit errors without false positives", () => {
+  assert.equal(isRateLimitLogLine("Error: 403 FreeTierError: daily limit reached"), true);
+  assert.equal(isRateLimitLogLine("HTTP 429 Too Many Requests"), true);
+  assert.equal(isRateLimitLogLine("rate_limit exceeded for model"), true);
+  assert.equal(isRateLimitLogLine("server booted on port 28900"), false);
+});
+
+test("AutoRotateGuard enforces cooldown and in-flight lock", () => {
+  const guard = new AutoRotateGuard(10000);
+  assert.equal(guard.canTrigger(10000), true);
+  guard.markStart(10000);
+  assert.equal(guard.canTrigger(15000), false);
+  guard.markEnd();
+  assert.equal(guard.canTrigger(15000), false);
+  assert.equal(guard.canTrigger(20000), true);
 });

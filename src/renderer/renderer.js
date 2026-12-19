@@ -12,6 +12,8 @@ const webview = document.getElementById("opencodeWebview");
 const webviewPlaceholder = document.getElementById("webviewPlaceholder");
 const placeholderText = document.getElementById("placeholderText");
 
+const chkAutoRotateOnLimit = document.getElementById("chkAutoRotateOnLimit");
+const selAutoRotateStrategy = document.getElementById("selAutoRotateStrategy");
 const chkProxyEnabled = document.getElementById("chkProxyEnabled");
 const selRotationMode = document.getElementById("selRotationMode");
 const inpAutoRotate = document.getElementById("inpAutoRotate");
@@ -27,6 +29,10 @@ const txtOpenCodeConfig = document.getElementById("txtOpenCodeConfig");
 const configSaveMsg = document.getElementById("configSaveMsg");
 const txtAgentsMd = document.getElementById("txtAgentsMd");
 const agentsSaveMsg = document.getElementById("agentsSaveMsg");
+const chkAgentsEnabled = document.getElementById("chkAgentsEnabled");
+const agentsToggleLabel = document.getElementById("agentsToggleLabel");
+const chkSidebarAgents = document.getElementById("chkSidebarAgents");
+const sidebarAgentsLabel = document.getElementById("sidebarAgentsLabel");
 const logOutput = document.getElementById("logOutput");
 
 let currentServerUrl = "http://127.0.0.1:28900";
@@ -83,6 +89,8 @@ function appendLog(line) {
 
 async function saveRotatorSettings() {
   const res = await window.studioApi.saveSettings({
+    autoRotateOnLimit: chkAutoRotateOnLimit.checked,
+    autoRotateStrategy: selAutoRotateStrategy.value,
     proxyEnabled: chkProxyEnabled.checked,
     rotationMode: selRotationMode.value,
     autoRotateSeconds: Number(inpAutoRotate.value) || 0,
@@ -95,6 +103,31 @@ async function saveRotatorSettings() {
     ? `Saved (${res.invalidProxies.length} invalid skipped)`
     : "Saved";
   return res;
+}
+
+function syncAgentsToggleUi(enabled) {
+  chkAgentsEnabled.checked = Boolean(enabled);
+  chkSidebarAgents.checked = Boolean(enabled);
+  const label = enabled ? "ON" : "OFF";
+  agentsToggleLabel.textContent = label;
+  sidebarAgentsLabel.textContent = label;
+}
+
+async function applyAgentsToggle(enabled, restart = true) {
+  syncAgentsToggleUi(enabled);
+  const res = await window.studioApi.saveAgentsMd({
+    text: txtAgentsMd.value,
+    enabled,
+  });
+  agentsSaveMsg.textContent = res.active
+    ? "AGENTS.md enabled"
+    : enabled
+      ? "Toggle ON (box is empty)"
+      : "AGENTS.md disabled (draft kept)";
+  if (restart) {
+    loadedWebviewUrl = "";
+    await window.studioApi.restartServer();
+  }
 }
 
 document.getElementById("btnQuickRotate").addEventListener("click", async () => {
@@ -180,15 +213,34 @@ document.getElementById("btnSaveConfig").addEventListener("click", async () => {
   }
 });
 
+chkAgentsEnabled.addEventListener("change", () => {
+  void applyAgentsToggle(chkAgentsEnabled.checked, true);
+});
+
+chkSidebarAgents.addEventListener("change", () => {
+  void applyAgentsToggle(chkSidebarAgents.checked, true);
+});
+
+document.getElementById("btnLoadAgentsFile").addEventListener("click", async () => {
+  const picked = await window.studioApi.pickAgentsFile();
+  if (picked) {
+    txtAgentsMd.value = picked.content;
+    await applyAgentsToggle(true, true);
+    agentsSaveMsg.textContent = `Loaded & enabled: ${picked.filePath}`;
+  }
+});
+
 document.getElementById("btnSaveAgents").addEventListener("click", async () => {
-  await window.studioApi.saveAgentsMd(txtAgentsMd.value);
-  agentsSaveMsg.textContent = "Saved AGENTS.md";
+  await applyAgentsToggle(chkAgentsEnabled.checked, true);
 });
 
 document.getElementById("btnSaveAndRestart").addEventListener("click", async () => {
   try {
     await window.studioApi.saveOpenCodeConfig(txtOpenCodeConfig.value);
-    await window.studioApi.saveAgentsMd(txtAgentsMd.value);
+    await window.studioApi.saveAgentsMd({
+      text: txtAgentsMd.value,
+      enabled: chkAgentsEnabled.checked,
+    });
     await saveRotatorSettings();
     loadedWebviewUrl = "";
     await window.studioApi.restartServer();
@@ -204,10 +256,16 @@ document.getElementById("btnClearLogs").addEventListener("click", () => {
 
 window.studioApi.onServerStatus(renderServerStatus);
 window.studioApi.onProxyState(renderProxyState);
+window.studioApi.onAutoRotated((info) => {
+  loadedWebviewUrl = "";
+  appendLog(`[ui] auto-rotated (${info.summary})`);
+});
 window.studioApi.onLog(appendLog);
 
 (async () => {
   const boot = await window.studioApi.getBootstrap();
+  chkAutoRotateOnLimit.checked = boot.settings.autoRotateOnLimit !== false;
+  selAutoRotateStrategy.value = boot.settings.autoRotateStrategy || "warp";
   chkProxyEnabled.checked = Boolean(boot.settings.proxyEnabled);
   selRotationMode.value = boot.settings.rotationMode || "round-robin";
   inpAutoRotate.value = boot.settings.autoRotateSeconds || 0;
@@ -216,6 +274,7 @@ window.studioApi.onLog(appendLog);
   inpCliPath.value = boot.settings.cliPathOverride || "";
   txtOpenCodeConfig.value = boot.opencodeConfigText || "";
   txtAgentsMd.value = boot.agentsMdText || "";
+  syncAgentsToggleUi(Boolean(boot.settings.agentsEnabled));
   profileDirLabel.textContent = `Config Dir: ${boot.configDir}`;
 
   for (const line of boot.logs || []) {

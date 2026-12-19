@@ -12,10 +12,12 @@ contextBridge.exposeInMainWorld("studioApi", {
   getWarpStatus: () => ipcRenderer.invoke("studio:getWarpStatus"),
   rotateWarp: () => ipcRenderer.invoke("studio:rotateWarp"),
   saveOpenCodeConfig: (text) => ipcRenderer.invoke("studio:saveOpenCodeConfig", text),
-  saveAgentsMd: (text) => ipcRenderer.invoke("studio:saveAgentsMd", text),
+  saveAgentsMd: (payload) => ipcRenderer.invoke("studio:saveAgentsMd", payload),
+  pickAgentsFile: () => ipcRenderer.invoke("studio:pickAgentsFile"),
   openExternalUrl: (url) => ipcRenderer.invoke("studio:openExternalUrl", url),
   pickCliPath: () => ipcRenderer.invoke("studio:pickCliPath"),
   onServerStatus: (cb) => ipcRenderer.on("studio:serverStatus", (_ev, data) => cb(data)),
   onProxyState: (cb) => ipcRenderer.on("studio:proxyState", (_ev, data) => cb(data)),
+  onAutoRotated: (cb) => ipcRenderer.on("studio:autoRotated", (_ev, data) => cb(data)),
   onLog: (cb) => ipcRenderer.on("studio:log", (_ev, line) => cb(line)),
 });
