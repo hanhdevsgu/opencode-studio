@@ -231,6 +231,66 @@ class UrnetworkManager {
     return record;
   }
 
+  createGuestAccountViaProxy(proxyUrl) {
+    return new Promise((resolve) => {
+      if (!proxyUrl) {
+        resolve(null);
+        return;
+      }
+      const suffix = crypto.randomBytes(4).toString("hex");
+      const payload = JSON.stringify({
+        user_name: `oc_${suffix}`,
+        network_name: `oc_${suffix}`,
+        terms: true,
+        guest_mode: true,
+      });
+      execFile(
+        "curl.exe",
+        [
+          "-sS",
+          "-m",
+          "8",
+          "--proxy",
+          proxyUrl,
+          "-H",
+          "Content-Type: application/json",
+          "-d",
+          payload,
+          `${UR_API_BASE}/auth/network-create`,
+        ],
+        { windowsHide: true },
+        (err, stdout) => {
+          if (err || !stdout) {
+            resolve(null);
+            return;
+          }
+          try {
+            const parsed = JSON.parse(stdout);
+            const jwt = parsed?.network?.by_jwt;
+            if (!jwt) {
+              resolve(null);
+              return;
+            }
+            const record = {
+              by_jwt: jwt,
+              network_id: parsed.network.network_id || "",
+              network_name: parsed.network.network_name || "",
+              created_at: new Date().toISOString(),
+              cooldownUntil: 0,
+            };
+            const state = this.readState();
+            state.accounts.push(record);
+            this.saveState(state);
+            this.onLog(`[urnetwork] pooled guest account ${record.network_name} via proxy`);
+            resolve(record);
+          } catch {
+            resolve(null);
+          }
+        }
+      );
+    });
+  }
+
   async pickAvailableAccount() {
     const state = this.readState();
     const now = Date.now();
@@ -377,6 +437,9 @@ class UrnetworkManager {
         this.lastLocationId = loc.location_id;
         this.lastLocationName = loc.name || loc.country_code || "residential";
         this.onLog(`[urnetwork] connected via ${this.lastLocationName}`);
+        if (this.readState().accounts.length < 4) {
+          void this.createGuestAccountViaProxy(proxyUrl);
+        }
         return {
           ok: true,
           httpUrl: proxyUrl,
