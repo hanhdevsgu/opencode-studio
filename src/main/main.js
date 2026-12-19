@@ -59,7 +59,7 @@ const rotator = new ProxyRotator(parseProxyList(settings.proxiesRaw).valid);
 rotator.setEnabled(settings.proxyEnabled);
 rotator.setMode(settings.rotationMode);
 
-const rateLimitGuard = new AutoRotateGuard(3000);
+const rateLimitGuard = new AutoRotateGuard(1500);
 const ipTokenTracker = new IpTokenTracker();
 const warpTunnel = new WarpTunnelManager({
   profileRoot: PROFILE_ROOT,
@@ -103,8 +103,7 @@ async function performRotationByStrategy() {
   }
 
   if (strategy === "warp" || (strategy === "proxy-then-warp" && (!settings.proxyEnabled || rotator.proxies.length === 0))) {
-    const cliPath = resolveOpenCodeCliPath(settings.cliPathOverride);
-    const urRes = await urnetwork.rotate({ maxAttempts: 15, cliPath });
+    const urRes = await urnetwork.rotate({ maxAttempts: 6 });
     if (urRes.ok) {
       activeBuiltInWarpUrl = urRes.httpUrl;
       localRelay.setUpstream(activeBuiltInWarpUrl);
