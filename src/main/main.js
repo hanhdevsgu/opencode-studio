@@ -307,60 +307,10 @@ async function continueSessionAfterRotate(triggerLine) {
   }
 }
 
-function rotateOpenRouterKeyIfNeeded(triggerLine) {
-  const keysPath = path.join(PROFILE_ROOT, "openrouter-keys.json");
-  if (!fs.existsSync(keysPath)) return { rotated: false };
-  const text = String(triggerLine || "");
-  const isOpenCodeFreeIpLimit = /FreeUsageLimitError|opencode\.ai\/go|used today's free messages/i.test(text);
-  const isOpenRouterLimit =
-    /openrouter|user-per-day|Daily account limit reached|Key limit exceeded|Insufficient credits/i.test(text) ||
-    (!isOpenCodeFreeIpLimit && /rate[_ -]?limit|429|TooManyRequests|credits?\s+exhausted/i.test(text));
-  if (!isOpenRouterLimit) {
-    return { rotated: false };
-  }
-  try {
-    const store = JSON.parse(fs.readFileSync(keysPath, "utf8"));
-    const keys = Array.isArray(store?.keys) ? store.keys.filter(Boolean) : [];
-    if (keys.length < 2) return { rotated: false };
-    const nextIndex = (Number(store.index || 0) + 1) % keys.length;
-    const nextKey = keys[nextIndex];
-    fs.writeFileSync(keysPath, JSON.stringify({ index: nextIndex, keys }, null, 2), "utf8");
-    const cfgPath = path.join(PROFILE_ROOT, "config", "opencode", "opencode.json");
-    let cfg = { $schema: "https://opencode.ai/config.json" };
-    try {
-      cfg = JSON.parse(fs.readFileSync(cfgPath, "utf8"));
-    } catch {
-      // use default
-    }
-    cfg.provider = cfg.provider || {};
-    cfg.provider.openrouter = cfg.provider.openrouter || {};
-    cfg.provider.openrouter.options = cfg.provider.openrouter.options || {};
-    cfg.provider.openrouter.options.apiKey = nextKey;
-    fs.writeFileSync(cfgPath, JSON.stringify(cfg, null, 2), "utf8");
-    return { rotated: true, index: nextIndex, total: keys.length, tail: nextKey.slice(-6) };
-  } catch {
-    return { rotated: false };
-  }
-}
-
 async function handleAutoRotateOnLimit(triggerLine) {
   rateLimitGuard.markStart();
   try {
     pushLog(`[auto-rotate] limit detected: ${triggerLine}`);
-    const orRot = rotateOpenRouterKeyIfNeeded(triggerLine);
-    if (orRot.rotated) {
-      const summary = `openrouter-key #${orRot.index + 1}/${orRot.total} (...${orRot.tail})`;
-      pushLog(`[auto-rotate] rotated ${summary}, restarting server...`);
-      await serverManager.start({
-        port: settings.port,
-        cliPathOverride: settings.cliPathOverride,
-        proxyRotator: getEffectiveProxyRotator(),
-        forceRestart: true,
-      });
-      await new Promise((r) => setTimeout(r, 400));
-      await continueSessionAfterRotate(triggerLine);
-      return;
-    }
     const summary = await performRotationByStrategy();
     const hasRotatedRoute = Boolean(activeBuiltInWarpUrl) || (settings.proxyEnabled && rotator.proxies.length > 0);
     if (!hasRotatedRoute) {

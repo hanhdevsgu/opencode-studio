@@ -264,17 +264,6 @@ class OpenCodeServerManager {
       OPENCODE_DISABLE_CLAUDE_CODE: "1",
       OPENCODE_DISABLE_CLAUDE_CODE_PROMPT: "1",
     };
-    try {
-      const orKeysPath = path.join(PROFILE_ROOT, "openrouter-keys.json");
-      if (fs.existsSync(orKeysPath)) {
-        const store = JSON.parse(fs.readFileSync(orKeysPath, "utf8"));
-        const keys = Array.isArray(store?.keys) ? store.keys : [];
-        const activeKey = keys[Number(store?.index || 0)] || "";
-        if (activeKey) env.OPENROUTER_API_KEY = activeKey;
-      }
-    } catch {
-      // ignore local key store read errors
-    }
     if (agentsIsolated) {
       env.OPENCODE_DISABLE_PROJECT_CONFIG = "1";
       env.OPENCODE_CONFIG_PROJECT_DISABLE = "1";
