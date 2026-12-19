@@ -36,6 +36,7 @@ const DEFAULT_STUDIO_SETTINGS = {
   videoPathOverride: "",
   youtubeVideoId: "",
   lastYoutubeUrl: "",
+  cachedStream: null,
 };
 
 function ensureProfileDirs() {

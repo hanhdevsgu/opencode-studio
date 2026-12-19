@@ -44,7 +44,7 @@ function resolveYouTubeStreamUrls(url, timeoutMs = 15000) {
       "node",
       "-g",
       "-f",
-      "299+140/137+140/298+140/136+140/bestvideo[vcodec^=avc1]+bestaudio[acodec^=mp4a]/best",
+      "136+140/298+140/137+140/299+140/bestvideo[vcodec^=avc1]+bestaudio[acodec^=mp4a]/best",
       url,
     ];
 

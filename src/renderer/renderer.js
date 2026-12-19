@@ -117,7 +117,7 @@ function updateVideoTimeDisplay() {
 }
 
 function saveVideoPosition(force = false) {
-  if (!videoEnabledState || activeMediaMode === "none") return;
+  if (!videoEnabledState || activeMediaMode === "none" || pendingResumeTime > 0) return;
   const { cur } = getActiveMediaTimes();
   if (!Number.isFinite(cur) || cur <= 0) return;
   const now = Date.now();
@@ -147,23 +147,28 @@ bgVideo.addEventListener("timeupdate", () => {
 bgVideo.addEventListener("loadedmetadata", () => {
   if (activeMediaMode !== "local") return;
   if (pendingResumeTime > 0 && Number.isFinite(bgVideo.duration) && pendingResumeTime < bgVideo.duration) {
-    bgVideo.currentTime = pendingResumeTime;
-    if (hasSeparateAudio) bgAudio.currentTime = pendingResumeTime;
+    const target = pendingResumeTime;
+    pendingResumeTime = 0;
+    bgVideo.currentTime = target;
+    if (hasSeparateAudio) bgAudio.currentTime = target;
+  } else {
+    pendingResumeTime = 0;
   }
-  pendingResumeTime = 0;
   updateVideoTimeDisplay();
   if (videoEnabledState) {
     bgVideo.play().catch(() => {});
-    if (hasSeparateAudio && bgAudio.src) bgAudio.play().catch(() => {});
   }
 });
 bgVideo.addEventListener("seeked", () => {
   syncAudioToVideo(true);
   saveVideoPosition(true);
 });
-bgVideo.addEventListener("play", () => {
+bgVideo.addEventListener("waiting", () => {
+  if (hasSeparateAudio) bgAudio.pause();
+});
+bgVideo.addEventListener("playing", () => {
   updateVideoTimeDisplay();
-  if (hasSeparateAudio && bgAudio.src) {
+  if (hasSeparateAudio && bgAudio.src && videoEnabledState) {
     syncAudioToVideo(true);
     bgAudio.play().catch(() => {});
   }
@@ -542,7 +547,6 @@ function applyVideoEnabledState(enabled, persist = true) {
     ytPlayerHost.classList.add("hidden");
     bgVideo.classList.remove("hidden");
     bgVideo.play().catch(() => {});
-    if (hasSeparateAudio && bgAudio.src) bgAudio.play().catch(() => {});
   } else {
     if (ytPlayer && ytReady) ytPlayer.pauseVideo();
     ytPlayerHost.classList.add("hidden");

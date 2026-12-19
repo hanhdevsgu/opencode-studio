@@ -230,9 +230,19 @@ function resolveBgVideoUrl() {
   return "";
 }
 
+const STREAM_CACHE_MAX_AGE_MS = 3 * 60 * 60 * 1000;
+
+function getValidCachedStream() {
+  const c = settings.cachedStream;
+  if (!c || !c.videoUrl || c.videoId !== settings.youtubeVideoId) return null;
+  if (Date.now() - (Number(c.resolvedAt) || 0) > STREAM_CACHE_MAX_AGE_MS) return null;
+  return { videoUrl: c.videoUrl, audioUrl: c.audioUrl || null };
+}
+
 ipcMain.handle("studio:getBootstrap", async () => {
   const bgVideoUrl = resolveBgVideoUrl();
   const youtubeVideoId = settings.youtubeVideoId || "";
+  const streamUrls = !bgVideoUrl && youtubeVideoId ? (cachedStartupStream || getValidCachedStream()) : null;
   return {
     settings,
     proxyState: rotator.getState(),
@@ -250,7 +260,7 @@ ipcMain.handle("studio:getBootstrap", async () => {
     configDir: OPENCODE_CONFIG_DIR,
     bgVideoUrl,
     youtubeVideoId,
-    streamUrls: cachedStartupStream,
+    streamUrls,
     opencodeConfigText: readOpenCodeConfigText(),
     agentsMdText: readAgentsMdText(),
   };
@@ -260,10 +270,22 @@ async function resolveAndSendStartupStream() {
   if (resolveBgVideoUrl() || !settings.youtubeVideoId || settings.videoEnabled === false) {
     return;
   }
+  if (getValidCachedStream()) {
+    return;
+  }
   const ytUrl = settings.lastYoutubeUrl || `https://www.youtube.com/watch?v=${settings.youtubeVideoId}`;
   const resolved = await resolveYouTubeStreamUrls(ytUrl);
   if (resolved.ok) {
     cachedStartupStream = { videoUrl: resolved.videoUrl, audioUrl: resolved.audioUrl };
+    settings = writeStudioSettings({
+      ...settings,
+      cachedStream: {
+        videoId: settings.youtubeVideoId,
+        videoUrl: resolved.videoUrl,
+        audioUrl: resolved.audioUrl || "",
+        resolvedAt: Date.now(),
+      },
+    });
     if (mainWindow && !mainWindow.isDestroyed()) {
       mainWindow.webContents.send("studio:streamReady", {
         videoId: settings.youtubeVideoId,
@@ -439,6 +461,17 @@ ipcMain.handle("studio:setYoutubeVideo", async (_ev, rawUrl) => {
   });
 
   const resolved = await resolveYouTubeStreamUrls(`https://www.youtube.com/watch?v=${videoId}`);
+  if (resolved.ok) {
+    settings = writeStudioSettings({
+      ...settings,
+      cachedStream: {
+        videoId,
+        videoUrl: resolved.videoUrl,
+        audioUrl: resolved.audioUrl || "",
+        resolvedAt: Date.now(),
+      },
+    });
+  }
   return {
     videoId,
     streamUrls: resolved.ok ? { videoUrl: resolved.videoUrl, audioUrl: resolved.audioUrl } : null,
