@@ -121,9 +121,14 @@ function saveVideoPosition(force = false) {
   const { cur } = getActiveMediaTimes();
   if (!Number.isFinite(cur) || cur <= 0) return;
   const now = Date.now();
-  if (!force && now - lastSavedVideoTimeAt < 4000) return;
+  if (!force && now - lastSavedVideoTimeAt < 2000) return;
   lastSavedVideoTimeAt = now;
-  void window.studioApi.saveSettings({ videoTime: Math.floor(cur) });
+  const sec = Math.floor(cur);
+  if (force) {
+    window.studioApi.saveVideoTimeSync(sec);
+  } else {
+    void window.studioApi.saveSettings({ videoTime: sec });
+  }
 }
 
 function syncAudioToVideo(forceSeek = false) {

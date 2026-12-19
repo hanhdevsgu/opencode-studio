@@ -6,6 +6,7 @@ contextBridge.exposeInMainWorld("studioApi", {
   stopServer: () => ipcRenderer.invoke("studio:stopServer"),
   restartServer: () => ipcRenderer.invoke("studio:restartServer"),
   saveSettings: (settings) => ipcRenderer.invoke("studio:saveSettings", settings),
+  saveVideoTimeSync: (videoTime) => ipcRenderer.sendSync("studio:saveVideoTimeSync", videoTime),
   rotateProxy: () => ipcRenderer.invoke("studio:rotateProxy"),
   probeProxies: () => ipcRenderer.invoke("studio:probeProxies"),
   checkPublicIp: () => ipcRenderer.invoke("studio:checkPublicIp"),
