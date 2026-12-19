@@ -10,7 +10,8 @@ const {
 const { buildWireproxyConfig } = require("../src/main/warpTunnel");
 const { extractYouTubeVideoId } = require("../src/main/youtubeHelper");
 const { sumStatsTokens, formatTokenCount, IpTokenTracker } = require("../src/main/tokenStats");
-const { buildUrnetworkProxyUrl, selectUrnetworkLocations } = require("../src/main/urnetwork");
+const { buildUrnetworkProxyUrl, selectUrnetworkLocations, LocalProxyRelay } = require("../src/main/urnetwork");
+const { PsiphonManager, DEFAULT_REGIONS } = require("../src/main/psiphonTunnel");
 
 test("parseProxyList validates, normalizes, deduplicates, and separates invalid entries", () => {
   const input = [
@@ -161,4 +162,40 @@ test("buildUrnetworkProxyUrl and selectUrnetworkLocations format HTTP proxy and 
     picked.map((x) => x.location_id),
     ["b"]
   );
+});
+
+test("PsiphonManager skips burned IPs and cycles regions", async () => {
+  assert.ok(DEFAULT_REGIONS.includes("JP"));
+  const mgr = new PsiphonManager({
+    dataDir: "C:\\nonexistent\\psiphon",
+    port: 41892,
+    probeFn: async () => ({ ok: true, statusLine: "HTTP/1.1 200 OK" }),
+  });
+  mgr.isAvailable = () => true;
+  const seenRegions = [];
+  let seq = 0;
+  mgr.start = async ({ region }) => {
+    seenRegions.push(region);
+    seq += 1;
+    if (seq === 1) return { ok: true, httpUrl: "http://127.0.0.1:41892", region: region || "auto", exitIp: "1.1.1.1" };
+    return { ok: true, httpUrl: "http://127.0.0.1:41892", region: region || "auto", exitIp: "2.2.2.2" };
+  };
+  mgr.markBurned("1.1.1.1");
+  const res = await mgr.rotate({ maxAttempts: 3 });
+  assert.equal(res.ok, true);
+  assert.equal(res.exitIp, "2.2.2.2");
+  assert.equal(seenRegions.length, 2);
+});
+
+test("LocalProxyRelay parses http and socks5 upstream URLs", () => {
+  const relay = new LocalProxyRelay();
+  relay.setUpstream("socks5://user:pass@127.0.0.1:1080");
+  assert.equal(relay.upstream.protocol, "socks5");
+  assert.equal(relay.upstream.port, 1080);
+  assert.equal(relay.upstream.username, "user");
+  relay.setUpstream("http://127.0.0.1:8080");
+  assert.equal(relay.upstream.protocol, "http");
+  assert.equal(relay.upstream.port, 8080);
+  relay.setUpstream("");
+  assert.equal(relay.upstream, null);
 });

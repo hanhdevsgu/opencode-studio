@@ -41,6 +41,7 @@ const {
 const { WarpTunnelManager } = require("./warpTunnel");
 const { UrnetworkManager, LocalProxyRelay, probeHttpConnect } = require("./urnetwork");
 const { PublicProxyPool } = require("./publicProxyPool");
+const { PsiphonManager } = require("./psiphonTunnel");
 
 let mainWindow = null;
 let autoRotateTimer = null;
@@ -73,6 +74,12 @@ const urnetwork = new UrnetworkManager({
   onLog: (line) => pushLog(line),
 });
 const publicProxyPool = new PublicProxyPool((line) => pushLog(line));
+const psiphon = new PsiphonManager({
+  dataDir: path.join(PROFILE_ROOT, "psiphon"),
+  binDir: path.join(PROFILE_ROOT, "bin"),
+  port: 41892,
+  log: (line) => pushLog(line),
+});
 const localRelay = new LocalProxyRelay((line) => pushLog(line));
 
 let activeBuiltInWarpUrl = "";
@@ -115,13 +122,28 @@ async function performRotationByStrategy() {
     // 1. Fast path: pop a pre-verified non-429 public proxy if ready in background pool.
     if (publicProxyPool.cleanPool.length > 0) {
       chosenUrl = await publicProxyPool.popCleanProxy();
-      if (chosenUrl) chosenLabel = `proxy-pool -> ${maskProxyUrl(chosenUrl)}`;
+      if (chosenUrl) {
+        await psiphon.stop();
+        chosenLabel = `proxy-pool -> ${maskProxyUrl(chosenUrl)}`;
+      }
     }
 
-    // 2. Primary residential path: URnetwork (best_available + multi-location with 429 check).
+    // 2. Psiphon multi-region tunnel (if psiphon-tunnel-core.exe is available on machine).
+    if (!chosenUrl && psiphon.isAvailable()) {
+      const psiRes = await psiphon.rotate({ maxAttempts: 4 });
+      if (psiRes.ok) {
+        chosenUrl = psiRes.httpUrl;
+        chosenLabel = `psiphon (${psiRes.region}) -> ${psiRes.exitIp}`;
+      } else {
+        pushLog(`[psiphon] fallback (${psiRes.reason})`);
+      }
+    }
+
+    // 3. Residential P2P path: URnetwork (best_available + multi-location with 429 check).
     if (!chosenUrl) {
-      const urRes = await urnetwork.rotate({ maxAttempts: 8 });
+      const urRes = await urnetwork.rotate({ maxAttempts: 6 });
       if (urRes.ok) {
+        await psiphon.stop();
         chosenUrl = urRes.httpUrl;
         chosenLabel = `urnetwork (${urRes.location}) -> ${maskProxyUrl(urRes.httpUrl)}`;
       } else {
@@ -129,10 +151,13 @@ async function performRotationByStrategy() {
       }
     }
 
-    // 3. Scan fresh public HTTP proxies in parallel if URnetwork found no clean IP.
+    // 4. Scan fresh public HTTP proxies in parallel if Psiphon & URnetwork found no clean IP.
     if (!chosenUrl) {
       chosenUrl = await publicProxyPool.popCleanProxy();
-      if (chosenUrl) chosenLabel = `proxy-pool -> ${maskProxyUrl(chosenUrl)}`;
+      if (chosenUrl) {
+        await psiphon.stop();
+        chosenLabel = `proxy-pool -> ${maskProxyUrl(chosenUrl)}`;
+      }
     }
 
     if (chosenUrl) {
@@ -811,6 +836,7 @@ app.on("before-quit", () => {
     tokenStatsTimer = null;
   }
   localRelay.stop();
+  void psiphon.stop();
   void urnetwork.stop();
   warpTunnel.detachForQuit();
   serverManager.detachForQuit();

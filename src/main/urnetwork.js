@@ -565,13 +565,19 @@ class LocalProxyRelay {
     }
     try {
       const u = new URL(proxyUrl);
+      const isSocks5 = u.protocol === "socks5:" || u.protocol === "socks:";
+      const username = u.username ? decodeURIComponent(u.username) : "";
+      const password = u.password ? decodeURIComponent(u.password) : "";
       const auth =
-        u.username || u.password
-          ? `Basic ${Buffer.from(`${decodeURIComponent(u.username)}:${decodeURIComponent(u.password)}`).toString("base64")}`
+        !isSocks5 && (username || password)
+          ? `Basic ${Buffer.from(`${username}:${password}`).toString("base64")}`
           : "";
       this.upstream = {
+        protocol: isSocks5 ? "socks5" : "http",
         host: u.hostname,
-        port: Number(u.port || 80),
+        port: Number(u.port || (isSocks5 ? 1080 : 80)),
+        username,
+        password,
         auth,
       };
     } catch {
@@ -643,7 +649,121 @@ class LocalProxyRelay {
     this.server.on("connect", (req, clientSocket, head) => {
       const target = String(req.url || "");
       this.trackSocket(clientSocket);
-      this.onLog(`[relay] CONNECT ${target} -> ${this.upstream ? `${this.upstream.host}:${this.upstream.port}` : "DIRECT"}`);
+      this.onLog(`[relay] CONNECT ${target} -> ${this.upstream ? `${this.upstream.protocol}://${this.upstream.host}:${this.upstream.port}` : "DIRECT"}`);
+      if (this.upstream && this.upstream.protocol === "socks5") {
+        const [destHost, destPortStr] = target.split(":");
+        const destPort = Number(destPortStr || 443);
+        const tunnelUpstream = this.upstream;
+        const upSocket = net.connect(tunnelUpstream.port, tunnelUpstream.host);
+        this.trackSocket(upSocket);
+        upSocket.setTimeout(12000);
+        let stage = "greeting";
+        let buf = Buffer.alloc(0);
+        let gotBytes = false;
+
+        const sendConnectReq = () => {
+          const hostBuf = Buffer.from(destHost, "utf8");
+          const reqBuf = Buffer.alloc(7 + hostBuf.length);
+          reqBuf[0] = 0x05;
+          reqBuf[1] = 0x01;
+          reqBuf[2] = 0x00;
+          reqBuf[3] = 0x03;
+          reqBuf[4] = hostBuf.length;
+          hostBuf.copy(reqBuf, 5);
+          reqBuf.writeUInt16BE(destPort, 5 + hostBuf.length);
+          upSocket.write(reqBuf);
+        };
+
+        upSocket.on("connect", () => {
+          const hasAuth = Boolean(tunnelUpstream.username || tunnelUpstream.password);
+          upSocket.write(hasAuth ? Buffer.from([0x05, 0x02, 0x00, 0x02]) : Buffer.from([0x05, 0x01, 0x00]));
+        });
+
+        upSocket.on("data", (chunk) => {
+          if (stage === "tunnel") {
+            gotBytes = true;
+            return;
+          }
+          buf = Buffer.concat([buf, chunk]);
+          if (stage === "greeting") {
+            if (buf.length < 2) return;
+            const method = buf[1];
+            buf = buf.slice(2);
+            if (buf[0] === 0xff || method === 0xff) {
+              this.onLog("[relay] upstream-dead");
+              clientSocket.destroy();
+              upSocket.destroy();
+              return;
+            }
+            if (method === 0x02) {
+              stage = "auth";
+              const uBuf = Buffer.from(tunnelUpstream.username || "", "utf8");
+              const pBuf = Buffer.from(tunnelUpstream.password || "", "utf8");
+              const authReq = Buffer.alloc(3 + uBuf.length + pBuf.length);
+              authReq[0] = 0x01;
+              authReq[1] = uBuf.length;
+              uBuf.copy(authReq, 2);
+              authReq[2 + uBuf.length] = pBuf.length;
+              pBuf.copy(authReq, 3 + uBuf.length);
+              upSocket.write(authReq);
+            } else {
+              stage = "connect";
+              sendConnectReq();
+            }
+          } else if (stage === "auth") {
+            if (buf.length < 2) return;
+            const ok = buf[1] === 0x00;
+            buf = buf.slice(2);
+            if (!ok) {
+              this.onLog("[relay] upstream-dead");
+              clientSocket.destroy();
+              upSocket.destroy();
+              return;
+            }
+            stage = "connect";
+            sendConnectReq();
+          } else if (stage === "connect") {
+            if (buf.length < 4) return;
+            const atyp = buf[3];
+            const need = atyp === 1 ? 10 : atyp === 4 ? 22 : buf.length >= 5 ? 7 + buf[4] : 999;
+            if (buf.length < need) return;
+            if (buf[1] !== 0x00) {
+              this.onLog("[relay] upstream-dead");
+              clientSocket.write("HTTP/1.1 502 Upstream Error\r\n\r\n");
+              clientSocket.destroy();
+              upSocket.destroy();
+              return;
+            }
+            const extra = buf.slice(need);
+            stage = "tunnel";
+            upSocket.setTimeout(0);
+            clientSocket.write("HTTP/1.1 200 Connection Established\r\n\r\n");
+            if (head && head.length) upSocket.write(head);
+            if (extra.length) {
+              gotBytes = true;
+              clientSocket.write(extra);
+            }
+            upSocket.pipe(clientSocket);
+            clientSocket.pipe(upSocket);
+          }
+        });
+
+        upSocket.on("error", () => {
+          if (!gotBytes && this.upstream === tunnelUpstream) this.onLog("[relay] upstream-dead");
+          clientSocket.destroy();
+        });
+        upSocket.on("timeout", () => {
+          if (!gotBytes && this.upstream === tunnelUpstream) this.onLog("[relay] upstream-dead");
+          clientSocket.destroy();
+          upSocket.destroy();
+        });
+        upSocket.on("close", (hadError) => {
+          if ((hadError || !gotBytes) && this.upstream === tunnelUpstream) this.onLog("[relay] upstream-dead");
+        });
+        clientSocket.on("error", () => upSocket.destroy());
+        return;
+      }
+
       if (this.upstream) {
         const headers = { Host: target };
         if (this.upstream.auth) headers["Proxy-Authorization"] = this.upstream.auth;
