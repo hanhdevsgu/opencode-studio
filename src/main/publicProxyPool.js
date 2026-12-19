@@ -254,6 +254,19 @@ function probeHttpProxyForOpenCode(proxyUrl, timeoutMs = 4500) {
   });
 }
 
+function verifyProxyForOpenCode(url, timeoutMs = 4500) {
+  if (!url || typeof url !== "string") {
+    return Promise.resolve({ ok: false, reason: "empty-url" });
+  }
+  if (url.startsWith("socks5://") || url.startsWith("socks://")) {
+    return probeSocks5ProxyForOpenCode(url, timeoutMs);
+  }
+  if (url.startsWith("socks4://") || url.startsWith("socks4a://")) {
+    return probeSocks4ProxyForOpenCode(url, timeoutMs);
+  }
+  return probeHttpProxyForOpenCode(url, timeoutMs);
+}
+
 class PublicProxyPool {
   constructor(onLog = () => {}) {
     this.onLog = typeof onLog === "function" ? onLog : () => {};
@@ -282,7 +295,7 @@ class PublicProxyPool {
 
   async fetchFeeds(force = false) {
     const now = Date.now();
-    if (!force && this.rawCandidates.length > 100 && now - this.lastFeedFetchAt < 10 * 60 * 1000) {
+    if (!force && this.rawCandidates.length >= 200 && now - this.lastFeedFetchAt < 5 * 60 * 1000) {
       return this.rawCandidates;
     }
 
@@ -328,7 +341,7 @@ class PublicProxyPool {
     return arr;
   }
 
-  async refill(batchSize = 120, targetClean = 4) {
+  async refill(batchSize = 150, targetClean = 4) {
     if (this._refillPromise) return this._refillPromise;
     this._refillPromise = (async () => {
       try {
@@ -338,11 +351,7 @@ class PublicProxyPool {
         const results = await Promise.all(
           batch.map(async (url) => {
             if (this.isBurned(url)) return null;
-            const res = url.startsWith("socks5://")
-              ? await probeSocks5ProxyForOpenCode(url, 4000)
-              : url.startsWith("socks4://")
-              ? await probeSocks4ProxyForOpenCode(url, 4000)
-              : await probeHttpProxyForOpenCode(url, 4000);
+            const res = await verifyProxyForOpenCode(url, 4000);
             return res.ok ? url : null;
           })
         );
@@ -352,7 +361,7 @@ class PublicProxyPool {
           }
         }
         if (this.cleanPool.length > 0) {
-          this.onLog(`[proxy-pool] ready with ${this.cleanPool.length} clean HTTP proxies`);
+          this.onLog(`[proxy-pool] ready with ${this.cleanPool.length} verified proxies`);
         }
         return this.cleanPool.slice(0, targetClean);
       } finally {
@@ -362,19 +371,49 @@ class PublicProxyPool {
     return this._refillPromise;
   }
 
-  async popCleanProxy() {
-    while (this.cleanPool.length > 0) {
-      const next = this.cleanPool.shift();
-      if (!this.isBurned(next)) {
-        return next;
+  startBackgroundHarvester(targetPool = 6) {
+    if (this._harvestRunning) return;
+    this._harvestRunning = true;
+    const loop = async () => {
+      while (this._harvestRunning) {
+        try {
+          if (this.cleanPool.length < targetPool) {
+            await this.refill(150, targetPool);
+          }
+        } catch {
+          // keep harvester alive
+        }
+        const waitMs = this.cleanPool.length >= targetPool ? 15000 : 1200;
+        await new Promise((r) => setTimeout(r, waitMs));
       }
-    }
-    await this.refill(120, 4);
-    while (this.cleanPool.length > 0) {
-      const next = this.cleanPool.shift();
-      if (!this.isBurned(next)) {
-        return next;
+    };
+    void loop();
+  }
+
+  stopBackgroundHarvester() {
+    this._harvestRunning = false;
+  }
+
+  async popCleanProxy({ maxBatches = 3, verifyOnPop = true } = {}) {
+    const takeVerified = async () => {
+      while (this.cleanPool.length > 0) {
+        const next = this.cleanPool.shift();
+        if (this.isBurned(next)) continue;
+        if (!verifyOnPop) return next;
+        const gate = await verifyProxyForOpenCode(next, 4500);
+        if (gate.ok) return next;
+        this.markBurned(next);
       }
+      return "";
+    };
+
+    const cached = await takeVerified();
+    if (cached) return cached;
+
+    for (let i = 0; i < maxBatches; i++) {
+      await this.refill(200, 4);
+      const found = await takeVerified();
+      if (found) return found;
     }
     return "";
   }
@@ -382,6 +421,7 @@ class PublicProxyPool {
 
 module.exports = {
   PublicProxyPool,
+  verifyProxyForOpenCode,
   probeHttpProxyForOpenCode,
   probeSocks5ProxyForOpenCode,
   probeSocks4ProxyForOpenCode,

@@ -40,13 +40,14 @@ const {
 } = require("./profileManager");
 const { WarpTunnelManager } = require("./warpTunnel");
 const { UrnetworkManager, LocalProxyRelay, probeHttpConnect } = require("./urnetwork");
-const { PublicProxyPool } = require("./publicProxyPool");
+const { PublicProxyPool, verifyProxyForOpenCode } = require("./publicProxyPool");
 const { PsiphonManager } = require("./psiphonTunnel");
 
 let mainWindow = null;
 let autoRotateTimer = null;
 let tokenStatsTimer = null;
 let cachedStartupStream = null;
+let appQuitting = false;
 const logBuffer = [];
 const MAX_LOGS = 400;
 
@@ -100,15 +101,39 @@ function pushLog(line) {
   }
 }
 
+async function verifyAndAttachUpstream(url, label) {
+  if (!url) return false;
+  const gate = await verifyProxyForOpenCode(url, 5000);
+  if (!gate.ok) {
+    pushLog(`[gate] rejected ${label} (${gate.reason})`);
+    publicProxyPool.markBurned(url);
+    return false;
+  }
+  activeBuiltInWarpUrl = url;
+  localRelay.setUpstream(activeBuiltInWarpUrl);
+  const snap = ipTokenTracker.onIpRotated();
+  if (mainWindow && !mainWindow.isDestroyed()) {
+    mainWindow.webContents.send("studio:tokenStats", snap);
+  }
+  pushLog(`[gate] verified 100% -> ${label} (${gate.statusLine || "OK"})`);
+  return true;
+}
+
 async function performRotationByStrategy() {
   const strategy = settings.autoRotateStrategy || "warp";
   const details = [];
 
   if ((strategy === "proxy" || strategy === "proxy-then-warp") && settings.proxyEnabled && rotator.proxies.length > 0) {
-    const next = rotator.rotate();
-    activeBuiltInWarpUrl = "";
-    broadcastProxyState();
-    details.push(`proxy -> ${maskProxyUrl(next)}`);
+    const startIdx = rotator.proxies.length;
+    for (let i = 0; i < startIdx; i++) {
+      const next = rotator.rotate();
+      if (await verifyAndAttachUpstream(next, `proxy -> ${maskProxyUrl(next)}`)) {
+        activeBuiltInWarpUrl = "";
+        broadcastProxyState();
+        details.push(`proxy -> ${maskProxyUrl(next)}`);
+        return details.join(" | ");
+      }
+    }
   }
 
   if (strategy === "warp" || (strategy === "proxy-then-warp" && (!settings.proxyEnabled || rotator.proxies.length === 0))) {
@@ -116,92 +141,65 @@ async function performRotationByStrategy() {
       publicProxyPool.markBurned(activeBuiltInWarpUrl);
     }
 
-    let chosenUrl = "";
-    let chosenLabel = "";
+    let round = 0;
+    while (!appQuitting) {
+      round += 1;
 
-    // 1. Fast path: pop a pre-verified non-429 public proxy if ready in background pool.
-    if (publicProxyPool.cleanPool.length > 0) {
-      chosenUrl = await publicProxyPool.popCleanProxy();
-      if (chosenUrl) {
-        await psiphon.stop();
-        chosenLabel = `proxy-pool -> ${maskProxyUrl(chosenUrl)}`;
+      // 1. Fast path: pop a pre-verified non-429 public proxy if ready in background pool.
+      if (publicProxyPool.cleanPool.length > 0) {
+        const candidate = await publicProxyPool.popCleanProxy({ maxBatches: 1, verifyOnPop: true });
+        if (candidate && (await verifyAndAttachUpstream(candidate, `proxy-pool -> ${maskProxyUrl(candidate)}`))) {
+          await psiphon.stop();
+          details.push(`proxy-pool -> ${maskProxyUrl(candidate)}`);
+          break;
+        }
       }
-    }
 
-    // 2. Psiphon multi-region tunnel (if psiphon-tunnel-core.exe is available on machine).
-    if (!chosenUrl && psiphon.isAvailable()) {
-      const psiRes = await psiphon.rotate({ maxAttempts: 4 });
-      if (psiRes.ok) {
-        chosenUrl = psiRes.httpUrl;
-        chosenLabel = `psiphon (${psiRes.region}) -> ${psiRes.exitIp}`;
-      } else {
-        pushLog(`[psiphon] fallback (${psiRes.reason})`);
+      // 2. Psiphon multi-region tunnel (100% gated inside PsiphonManager + verifyAndAttachUpstream).
+      if (psiphon.isAvailable()) {
+        const psiRes = await psiphon.rotate({ maxAttempts: 4 });
+        if (psiRes.ok && (await verifyAndAttachUpstream(psiRes.httpUrl, `psiphon (${psiRes.region}) -> ${psiRes.exitIp}`))) {
+          details.push(`psiphon (${psiRes.region}) -> ${psiRes.exitIp}`);
+          break;
+        }
+        if (!psiRes.ok) pushLog(`[psiphon] round ${round} fallback (${psiRes.reason})`);
       }
-    }
 
-    // 3. Residential P2P path: URnetwork (best_available + multi-location with 429 check).
-    if (!chosenUrl) {
+      // 3. Residential P2P path: URnetwork (100% gated).
       const urRes = await urnetwork.rotate({ maxAttempts: 6 });
-      if (urRes.ok) {
+      if (urRes.ok && (await verifyAndAttachUpstream(urRes.httpUrl, `urnetwork (${urRes.location}) -> ${maskProxyUrl(urRes.httpUrl)}`))) {
         await psiphon.stop();
-        chosenUrl = urRes.httpUrl;
-        chosenLabel = `urnetwork (${urRes.location}) -> ${maskProxyUrl(urRes.httpUrl)}`;
-      } else {
-        pushLog(`[urnetwork] fallback (${urRes.reason})`);
+        details.push(`urnetwork (${urRes.location}) -> ${maskProxyUrl(urRes.httpUrl)}`);
+        break;
       }
-    }
+      if (!urRes.ok) pushLog(`[urnetwork] round ${round} fallback (${urRes.reason})`);
 
-    // 4. Scan fresh public HTTP proxies in parallel if Psiphon & URnetwork found no clean IP.
-    if (!chosenUrl) {
-      chosenUrl = await publicProxyPool.popCleanProxy();
-      if (chosenUrl) {
+      // 4. Scan fresh HTTP/HTTPS/SOCKS5/SOCKS4 proxies in parallel.
+      const scanned = await publicProxyPool.popCleanProxy({ maxBatches: 3, verifyOnPop: true });
+      if (scanned && (await verifyAndAttachUpstream(scanned, `proxy-pool -> ${maskProxyUrl(scanned)}`))) {
         await psiphon.stop();
-        chosenLabel = `proxy-pool -> ${maskProxyUrl(chosenUrl)}`;
+        details.push(`proxy-pool -> ${maskProxyUrl(scanned)}`);
+        break;
       }
-    }
 
-    if (chosenUrl) {
-      activeBuiltInWarpUrl = chosenUrl;
-      localRelay.setUpstream(activeBuiltInWarpUrl);
-      const snap = ipTokenTracker.onIpRotated();
-      if (mainWindow && !mainWindow.isDestroyed()) {
-        mainWindow.webContents.send("studio:tokenStats", snap);
+      // 5. Cloudflare WARP / 1.1.1.1 fallback (100% gated — only attached if non-429).
+      const cliRes = await rotateWarp();
+      if (cliRes.installed && cliRes.ok && cliRes.proxyUrl && (await verifyAndAttachUpstream(cliRes.proxyUrl, `warp-cli -> ${cliRes.proxyUrl}`))) {
+        await psiphon.stop();
+        details.push(`warp-cli -> ${cliRes.proxyUrl}`);
+        break;
       }
-      details.push(chosenLabel);
-      // Refill pool in background for next rotation
-      if (publicProxyPool.cleanPool.length < 2) {
-        void publicProxyPool.refill(120, 4);
-      }
-    } else {
-      let cliRes = await rotateWarp();
-      if (cliRes.installed && cliRes.ok && cliRes.proxyUrl && (await probeHttpConnect(cliRes.proxyUrl, "opencode.ai:443", 3000))) {
-        activeBuiltInWarpUrl = cliRes.proxyUrl;
-        localRelay.setUpstream(activeBuiltInWarpUrl);
-        const snap = ipTokenTracker.onIpRotated();
-        if (mainWindow && !mainWindow.isDestroyed()) {
-          mainWindow.webContents.send("studio:tokenStats", snap);
+      if (warpTunnel.isAvailable()) {
+        const warpRes = await warpTunnel.rotate();
+        if (warpRes.ok && warpRes.httpUrl && (await verifyAndAttachUpstream(warpRes.httpUrl, `warp-1.1.1.1 -> ${warpRes.httpUrl}`))) {
+          await psiphon.stop();
+          details.push(`warp-1.1.1.1 -> ${warpRes.httpUrl}`);
+          break;
         }
-        details.push(`warp-cli -> ${activeBuiltInWarpUrl}`);
-      } else if (warpTunnel.isAvailable()) {
-        const res = await warpTunnel.rotate();
-        if (res.ok && res.httpUrl && (await probeHttpConnect(res.httpUrl, "opencode.ai:443", 3000))) {
-          activeBuiltInWarpUrl = res.httpUrl;
-          localRelay.setUpstream(activeBuiltInWarpUrl);
-          const snap = ipTokenTracker.onIpRotated();
-          if (mainWindow && !mainWindow.isDestroyed()) {
-            mainWindow.webContents.send("studio:tokenStats", snap);
-          }
-          details.push(`warp-1.1.1.1 -> ${res.httpUrl}`);
-        } else {
-          activeBuiltInWarpUrl = "";
-          localRelay.setUpstream("");
-          details.push(`warp-1.1.1.1 unreachable (${res.reason || "probe failed"})`);
-        }
-      } else {
-        activeBuiltInWarpUrl = "";
-        localRelay.setUpstream("");
-        details.push(`fallback skipped (no clean proxy found)`);
       }
+
+      pushLog(`[auto-rotate] round ${round}: no 100%-verified non-429 IP yet, continuing infinite search...`);
+      await new Promise((r) => setTimeout(r, 1500));
     }
   }
 
@@ -861,7 +859,7 @@ app.whenReady().then(async () => {
   createWindow();
   configureAutoRotateTimer();
   void resolveAndSendStartupStream();
-  void publicProxyPool.refill(120, 4);
+  publicProxyPool.startBackgroundHarvester(6);
   await serverBootPromise;
   setTimeout(() => {
     void refreshAndBroadcastIp();
@@ -873,6 +871,8 @@ app.whenReady().then(async () => {
 });
 
 app.on("before-quit", () => {
+  appQuitting = true;
+  publicProxyPool.stopBackgroundHarvester();
   if (autoRotateTimer) {
     clearInterval(autoRotateTimer);
     autoRotateTimer = null;
