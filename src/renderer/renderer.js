@@ -393,7 +393,6 @@ webview.addEventListener("dom-ready", () => {
               const hideEl = (el) => {
                 if (!el) return;
                 el.style.opacity = "0";
-                el.style.visibility = "hidden";
                 el.style.pointerEvents = "none";
               };
               hideEl(portal);
@@ -425,6 +424,7 @@ webview.addEventListener("dom-ready", () => {
             const setter = Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, "value").set;
             setter.call(inp, folderPath);
             inp.dispatchEvent(new Event("input", { bubbles: true }));
+            inp.dispatchEvent(new Event("change", { bubbles: true }));
             await new Promise((r) => setTimeout(r, 250));
             const sendEnter = () => {
               inp.dispatchEvent(
