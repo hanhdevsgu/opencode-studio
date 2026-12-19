@@ -3,7 +3,7 @@ const fs = require("node:fs");
 const net = require("node:net");
 const os = require("node:os");
 const path = require("node:path");
-const { getIsolatedXdgEnv } = require("./profileManager");
+const { ensureServiceAuth, getIsolatedXdgEnv } = require("./profileManager");
 
 function resolveOpenCodeCliPath(overridePath = "") {
   if (overridePath && fs.existsSync(overridePath)) {
@@ -56,15 +56,18 @@ class OpenCodeServerManager {
     this.child = null;
     this.status = "stopped";
     this.port = 28900;
+    this.authToken = "";
     this.cliPath = "";
     this.lastError = null;
   }
 
   emitStatus() {
+    const baseUrl = `http://127.0.0.1:${this.port}`;
     this.onStatus({
       status: this.status,
       port: this.port,
-      url: `http://127.0.0.1:${this.port}`,
+      url: baseUrl,
+      authUrl: this.authToken ? `${baseUrl}/#token=${encodeURIComponent(this.authToken)}` : baseUrl,
       cliPath: this.cliPath,
       lastError: this.lastError,
     });
@@ -81,6 +84,7 @@ class OpenCodeServerManager {
     await this.stop();
 
     this.port = Number(port) || 28900;
+    this.authToken = ensureServiceAuth(this.port);
     this.cliPath = resolveOpenCodeCliPath(cliPathOverride);
     this.lastError = null;
     this.status = "starting";
@@ -88,7 +92,7 @@ class OpenCodeServerManager {
 
     const baseEnv = getIsolatedXdgEnv(process.env);
     const env = proxyRotator ? proxyRotator.buildEnv(baseEnv) : baseEnv;
-    const args = ["serve", "--hostname", "127.0.0.1", "--port", String(this.port), "--print-logs"];
+    const args = ["serve", "--service", "--hostname", "127.0.0.1", "--port", String(this.port), "--print-logs"];
 
     this.log(`[studio] starting: ${this.cliPath} ${args.join(" ")}`);
     const useShell = this.cliPath.toLowerCase().endsWith(".cmd") || this.cliPath === "opencode";

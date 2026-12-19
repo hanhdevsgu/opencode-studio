@@ -158,6 +158,9 @@ ipcMain.handle("studio:getBootstrap", async () => ({
     status: serverManager.status,
     port: serverManager.port,
     url: `http://127.0.0.1:${serverManager.port}`,
+    authUrl: serverManager.authToken
+      ? `http://127.0.0.1:${serverManager.port}/#token=${encodeURIComponent(serverManager.authToken)}`
+      : `http://127.0.0.1:${serverManager.port}`,
     cliPath: serverManager.cliPath,
     lastError: serverManager.lastError,
   },

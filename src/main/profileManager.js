@@ -1,3 +1,4 @@
+const crypto = require("node:crypto");
 const fs = require("node:fs");
 const os = require("node:os");
 const path = require("node:path");
@@ -9,6 +10,7 @@ const DATA_HOME = path.join(PROFILE_ROOT, "data");
 const CACHE_HOME = path.join(PROFILE_ROOT, "cache");
 const STATE_HOME = path.join(PROFILE_ROOT, "state");
 const STUDIO_SETTINGS_PATH = path.join(PROFILE_ROOT, "studio-settings.json");
+const SERVICE_JSON_PATH = path.join(OPENCODE_CONFIG_DIR, "service.json");
 const AGENTS_DRAFT_PATH = path.join(PROFILE_ROOT, "agents-draft.md");
 const ACTIVE_AGENTS_PATH = path.join(OPENCODE_CONFIG_DIR, "AGENTS.md");
 
@@ -114,10 +116,29 @@ function writeAgentsMdText(text, enabled = true) {
   return syncActiveAgentsMd(enabled, text);
 }
 
+function ensureServiceAuth(port = 28900) {
+  ensureProfileDirs();
+  let data = {};
+  if (fs.existsSync(SERVICE_JSON_PATH)) {
+    try {
+      data = JSON.parse(fs.readFileSync(SERVICE_JSON_PATH, "utf8")) || {};
+    } catch {
+      data = {};
+    }
+  }
+  if (!data.password || data.password === "studio-local-secret-check") {
+    data.password = crypto.randomBytes(24).toString("base64url");
+  }
+  data.port = Number(port) || 28900;
+  fs.writeFileSync(SERVICE_JSON_PATH, JSON.stringify(data, null, 2) + "\n", "utf8");
+  return data.password;
+}
+
 module.exports = {
   PROFILE_ROOT,
   OPENCODE_CONFIG_DIR,
   ensureProfileDirs,
+  ensureServiceAuth,
   getIsolatedXdgEnv,
   readStudioSettings,
   writeStudioSettings,
