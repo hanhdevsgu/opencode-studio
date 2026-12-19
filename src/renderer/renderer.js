@@ -237,11 +237,15 @@ function mountYouTubePlayer(videoId, startSeconds = 0) {
         modestbranding: 1,
         rel: 0,
         playsinline: 1,
+        vq: "hd1080",
         start: Math.floor(startSeconds),
       },
       events: {
         onReady: () => {
           ytReady = true;
+          if (typeof ytPlayer.setPlaybackQuality === "function") {
+            ytPlayer.setPlaybackQuality("hd1080");
+          }
           applyAudioToActivePlayer();
           if (videoEnabledState) {
             ytPlayer.playVideo();
