@@ -913,7 +913,7 @@ app.whenReady().then(async () => {
     activeRelayUrl = await localRelay.start(41898).catch(() => localRelay.start(0));
     localRelay.setUpstream("");
     if (settings.proxyEnabled && rotator.proxies.length > 0) {
-      const firstProxy = rotator.getCurrentProxy();
+      const firstProxy = rotator.getActiveProxy();
       if (firstProxy) {
         activeBuiltInWarpUrl = firstProxy;
         localRelay.setUpstream(firstProxy);
