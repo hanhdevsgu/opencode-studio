@@ -4,54 +4,29 @@ const tls = require("tls");
 
 const PROXY_FEEDS = [
   "https://api.proxyscrape.com/v4/free-proxy-list/get?request=display_proxies&protocol=http&proxy_format=protocolipport&format=text",
+  "https://raw.githubusercontent.com/iplocate/free-proxy-list/main/protocols/http.txt",
+  "https://cdn.jsdelivr.net/gh/proxifly/free-proxy-list@main/proxies/protocols/http/data.txt",
   "https://raw.githubusercontent.com/TheSpeedX/PROXY-List/master/http.txt",
   "https://raw.githubusercontent.com/monosans/proxy-list/main/proxies/http.txt",
-  "https://raw.githubusercontent.com/proxifly/free-proxy-list/main/proxies/protocols/https/data.txt",
-  "https://raw.githubusercontent.com/vakhov/fresh-proxy-list/main/https.txt",
-  "https://raw.githubusercontent.com/sunny9577/proxy-scraper/master/proxies.txt",
-  "https://raw.githubusercontent.com/zloi-user/hideip.me/main/http.txt",
-  "https://raw.githubusercontent.com/roosterkid/openproxylist/main/HTTPS_RAW.txt",
-  "https://raw.githubusercontent.com/ErcinDedeoglu/proxies/main/proxies/http.txt",
-  "https://www.proxy-list.download/api/v1/get?type=http",
-  "https://www.proxy-list.download/api/v1/get?type=https",
-  "https://spys.me/proxy.txt",
-  "https://api.openproxylist.xyz/http.txt",
-  "https://raw.githubusercontent.com/iplocate/free-proxy-list/main/protocols/http.txt",
-  "https://raw.githubusercontent.com/iplocate/free-proxy-list/main/protocols/https.txt",
-  "https://cdn.jsdelivr.net/gh/proxifly/free-proxy-list@main/proxies/protocols/http/data.txt",
-  "https://proxmint.com/free-proxies",
 ];
 
 const SOCKS5_FEEDS = [
   "https://api.proxyscrape.com/v4/free-proxy-list/get?request=display_proxies&protocol=socks5&proxy_format=ipport&format=text",
+  "https://raw.githubusercontent.com/iplocate/free-proxy-list/main/protocols/socks5.txt",
+  "https://cdn.jsdelivr.net/gh/proxifly/free-proxy-list@main/proxies/protocols/socks5/data.txt",
   "https://raw.githubusercontent.com/TheSpeedX/PROXY-List/master/socks5.txt",
   "https://raw.githubusercontent.com/monosans/proxy-list/main/proxies/socks5.txt",
-  "https://raw.githubusercontent.com/proxifly/free-proxy-list/main/proxies/protocols/socks5/data.txt",
-  "https://raw.githubusercontent.com/hookzof/socks5_list/master/proxy.txt",
-  "https://raw.githubusercontent.com/zloi-user/hideip.me/main/socks5.txt",
-  "https://raw.githubusercontent.com/roosterkid/openproxylist/main/SOCKS5_RAW.txt",
-  "https://raw.githubusercontent.com/ErcinDedeoglu/proxies/main/proxies/socks5.txt",
-  "https://spys.me/socks.txt",
-  "https://api.openproxylist.xyz/socks5.txt",
-  "https://raw.githubusercontent.com/iplocate/free-proxy-list/main/protocols/socks5.txt",
 ];
 
 const SOCKS4_FEEDS = [
   "https://api.proxyscrape.com/v4/free-proxy-list/get?request=display_proxies&protocol=socks4&proxy_format=ipport&format=text",
+  "https://raw.githubusercontent.com/iplocate/free-proxy-list/main/protocols/socks4.txt",
+  "https://cdn.jsdelivr.net/gh/proxifly/free-proxy-list@main/proxies/protocols/socks4/data.txt",
   "https://raw.githubusercontent.com/TheSpeedX/PROXY-List/master/socks4.txt",
   "https://raw.githubusercontent.com/monosans/proxy-list/main/proxies/socks4.txt",
-  "https://raw.githubusercontent.com/proxifly/free-proxy-list/main/proxies/protocols/socks4/data.txt",
-  "https://raw.githubusercontent.com/zloi-user/hideip.me/main/socks4.txt",
-  "https://raw.githubusercontent.com/roosterkid/openproxylist/main/SOCKS4_RAW.txt",
-  "https://raw.githubusercontent.com/ErcinDedeoglu/proxies/main/proxies/socks4.txt",
-  "https://www.proxy-list.download/api/v1/get?type=socks4",
-  "https://api.openproxylist.xyz/socks4.txt",
-  "https://raw.githubusercontent.com/iplocate/free-proxy-list/main/protocols/socks4.txt",
 ];
 
-const GEONODE_PAGES = [1, 2, 3].map(
-  (p) => `https://proxylist.geonode.com/api/proxy-list?limit=300&page=${p}&sort_by=lastChecked&sort_type=desc`
-);
+const GEONODE_PAGES = [];
 
 function probeTlsOpenCodeOnSocket(sock, timeoutMs, finish) {
   const tlsSock = tls.connect(
