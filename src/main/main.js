@@ -274,14 +274,34 @@ async function continueSessionAfterRotate(triggerLine) {
   }
   if (!sessionId) return;
 
+  let lastModel = null;
   try {
+    const mRes = await fetch(`http://127.0.0.1:${port}/api/session/${encodeURIComponent(sessionId)}/message?limit=4`, {
+      headers: { Authorization: auth },
+      signal: AbortSignal.timeout(4000),
+    });
+    if (mRes.ok) {
+      const mJson = await mRes.json();
+      const msgs = Array.isArray(mJson?.data) ? mJson.data : [];
+      const withModel = msgs.find((m) => m?.model?.providerID && m?.model?.modelID);
+      if (withModel) {
+        lastModel = { providerID: withModel.model.providerID, modelID: withModel.model.modelID };
+      }
+    }
+  } catch {
+    // Keep server default if message lookup fails
+  }
+
+  try {
+    const payload = lastModel ? { text: "tiep tuc", model: lastModel } : { text: "tiep tuc" };
     const pRes = await fetch(`http://127.0.0.1:${port}/api/session/${encodeURIComponent(sessionId)}/prompt`, {
       method: "POST",
       headers,
-      body: JSON.stringify({ text: "tiep tuc" }),
+      body: JSON.stringify(payload),
       signal: AbortSignal.timeout(8000),
     });
-    pushLog(`[auto-rotate] auto-continued session ${sessionId} -> HTTP ${pRes.status}`);
+    const modelLabel = lastModel ? `${lastModel.providerID}/${lastModel.modelID}` : "current-model";
+    pushLog(`[auto-rotate] auto-continued session ${sessionId} (${modelLabel}) -> HTTP ${pRes.status}`);
   } catch (err) {
     pushLog(`[auto-rotate] auto-continue failed: ${err?.message || err}`);
   }
@@ -291,7 +311,11 @@ function rotateOpenRouterKeyIfNeeded(triggerLine) {
   const keysPath = path.join(PROFILE_ROOT, "openrouter-keys.json");
   if (!fs.existsSync(keysPath)) return { rotated: false };
   const text = String(triggerLine || "");
-  if (!/openrouter|user-per-day|Daily account limit reached/i.test(text)) {
+  const isOpenCodeFreeIpLimit = /FreeUsageLimitError|opencode\.ai\/go|used today's free messages/i.test(text);
+  const isOpenRouterLimit =
+    /openrouter|user-per-day|Daily account limit reached|Key limit exceeded|Insufficient credits/i.test(text) ||
+    (!isOpenCodeFreeIpLimit && /rate[_ -]?limit|429|TooManyRequests|credits?\s+exhausted/i.test(text));
+  if (!isOpenRouterLimit) {
     return { rotated: false };
   }
   try {
