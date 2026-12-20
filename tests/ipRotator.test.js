@@ -404,3 +404,27 @@ test("UrnetworkManager tracks and expires burned location cooldowns cleanly", ()
     fs.rmSync(tmp, { recursive: true, force: true });
   }
 });
+
+test("mergeStudioSettings preserves proxiesRaw, port, and autoRotateSeconds across partial patches", () => {
+  const { mergeStudioSettings } = require("../src/main/ipRotator");
+  const base = {
+    port: 29500,
+    autoRotateSeconds: 90,
+    proxyEnabled: true,
+    proxiesRaw: "160.22.172.238:30910:anhsoi:anhsoi\n160.250.182.24:11848:anhsoi:anhsoi\n157.15.38.228:30114:anhsoi:anhsoi",
+    videoTime: 10,
+  };
+
+  const partial = mergeStudioSettings(base, { videoTime: 145 });
+  assert.equal(partial.hasProxiesUpdate, false);
+  assert.equal(partial.settings.port, 29500);
+  assert.equal(partial.settings.autoRotateSeconds, 90);
+  assert.equal(partial.settings.videoTime, 145);
+  assert.equal(partial.settings.proxiesRaw, base.proxiesRaw);
+  assert.equal(partial.parsed.valid.length, 3);
+
+  const explicitClear = mergeStudioSettings(base, { proxiesRaw: "", port: 28900 });
+  assert.equal(explicitClear.hasProxiesUpdate, true);
+  assert.equal(explicitClear.settings.port, 28900);
+  assert.deepEqual(explicitClear.parsed.valid, []);
+});

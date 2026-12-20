@@ -46,6 +46,7 @@ const {
   getWarpStatus,
   isRateLimitLogLine,
   maskProxyUrl,
+  mergeStudioSettings,
   parseProxyList,
   probeProxyTcp,
   rotateWarp,
@@ -316,16 +317,27 @@ async function performRotationByStrategy() {
 
   try {
     if ((strategy === "proxy" || strategy === "proxy-then-warp") && settings.proxyEnabled && rotator.proxies.length > 0) {
-      const startIdx = rotator.proxies.length;
-      for (let i = 0; i < startIdx; i++) {
+      const tried = new Set(prevUpstream ? [prevUpstream] : []);
+      const orderedCandidates = [];
+      for (let i = 0; i < rotator.proxies.length; i++) {
         const next = rotator.rotate();
-        if (!next || (next === prevUpstream && rotator.proxies.length <= 1)) {
-          continue;
+        if (next && !tried.has(next)) {
+          tried.add(next);
+          orderedCandidates.push(next);
         }
-        if (await verifyAndAttachUpstream(next, `proxy -> ${maskProxyUrl(next)}`, { checkCliQuota: true })) {
+      }
+      for (const fallback of rotator.proxies) {
+        if (fallback && !tried.has(fallback)) {
+          tried.add(fallback);
+          orderedCandidates.push(fallback);
+        }
+      }
+      for (const candidate of orderedCandidates) {
+        if (await verifyAndAttachUpstream(candidate, `proxy -> ${maskProxyUrl(candidate)}`, { checkCliQuota: true })) {
+          rotator.index = Math.max(0, rotator.proxies.indexOf(candidate));
           broadcastProxyState();
           lastRotationVerifiedClean = true;
-          details.push(`proxy -> ${maskProxyUrl(next)}`);
+          details.push(`proxy -> ${maskProxyUrl(candidate)}`);
           return details.join(" | ");
         }
       }
@@ -1040,22 +1052,25 @@ ipcMain.on("studio:saveVideoTimeSync", (ev, videoTime) => {
 });
 
 ipcMain.handle("studio:saveSettings", async (_ev, next) => {
-  const parsed = parseProxyList(next.proxiesRaw || "");
-  settings = writeStudioSettings({
-    ...settings,
-    ...next,
-    port: Math.min(65535, Math.max(1024, Number(next.port) || 28900)),
-    autoRotateSeconds: Math.max(0, Number(next.autoRotateSeconds) || 0),
-  });
-  rotator.setProxies(parsed.valid);
+  const patch = next && typeof next === "object" ? next : {};
+  const mergedResult = mergeStudioSettings(settings, patch);
+  settings = writeStudioSettings(mergedResult.settings);
+  if (mergedResult.hasProxiesUpdate) {
+    rotator.setProxies(mergedResult.parsed.valid);
+  }
   rotator.setEnabled(settings.proxyEnabled);
   rotator.setMode(settings.rotationMode);
-  configureAutoRotateTimer();
+  if (
+    Object.prototype.hasOwnProperty.call(patch, "autoRotateSeconds")
+    || Object.prototype.hasOwnProperty.call(patch, "autoRotateStrategy")
+  ) {
+    configureAutoRotateTimer();
+  }
   broadcastProxyState();
   return {
     settings,
     proxyState: rotator.getState(),
-    invalidProxies: parsed.invalid,
+    invalidProxies: mergedResult.hasProxiesUpdate ? mergedResult.parsed.invalid : [],
   };
 });
 

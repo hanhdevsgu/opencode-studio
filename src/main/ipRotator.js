@@ -316,10 +316,33 @@ class AutoRotateGuard {
   }
 }
 
+function mergeStudioSettings(currentSettings = {}, patch = {}) {
+  const base = currentSettings && typeof currentSettings === "object" ? currentSettings : {};
+  const delta = patch && typeof patch === "object" ? patch : {};
+  const hasProxiesUpdate = Object.prototype.hasOwnProperty.call(delta, "proxiesRaw") && typeof delta.proxiesRaw === "string";
+  const merged = { ...base, ...delta };
+  if (!hasProxiesUpdate && typeof base.proxiesRaw === "string") {
+    merged.proxiesRaw = base.proxiesRaw;
+  }
+  const port = Math.min(65535, Math.max(1024, Number(merged.port) || 28900));
+  const autoRotateSeconds = Math.max(0, Number(merged.autoRotateSeconds) || 0);
+  const parsed = parseProxyList(typeof merged.proxiesRaw === "string" ? merged.proxiesRaw : "");
+  return {
+    settings: {
+      ...merged,
+      port,
+      autoRotateSeconds,
+    },
+    parsed,
+    hasProxiesUpdate,
+  };
+}
+
 module.exports = {
   ProxyRotator,
   AutoRotateGuard,
   isRateLimitLogLine,
+  mergeStudioSettings,
   parseProxyList,
   maskProxyUrl,
   probeProxyTcp,
