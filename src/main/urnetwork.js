@@ -862,7 +862,7 @@ class LocalProxyRelay {
         this.destroySocket(peerSocket);
       });
       if (!this.upstream && this.rotating && this.isOpenCodeTarget(target)) {
-        await this.waitForRotation(25000);
+        await this.waitForRotation(40000);
         if (!this.server || clientAborted || clientSocket.destroyed) {
           this.destroySocket(clientSocket);
           return;

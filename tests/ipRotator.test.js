@@ -442,3 +442,60 @@ test("resolveSessionAlias resolves handoff chains and breaks cycles safely", () 
   aliases.set("ses_cycle_b", "ses_cycle_a");
   assert.equal(resolveSessionAlias(aliases, "ses_cycle_a"), "ses_cycle_a");
 });
+
+test("sessionHandoff persists aliases and extracts SQLite context across ancestor sessions", () => {
+  const os = require("node:os");
+  const path = require("node:path");
+  const fs = require("node:fs");
+  const { DatabaseSync } = require("node:sqlite");
+  const {
+    loadHandoffAliases,
+    saveHandoffAliases,
+    extractSessionHandoffContext,
+  } = require("../src/main/sessionHandoff");
+
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "ses-handoff-"));
+  try {
+    const aliasPath = path.join(tmp, "session-handoffs.json");
+    const savedMap = new Map([["ses_a", "ses_b"], ["ses_b", "ses_c"]]);
+    saveHandoffAliases(aliasPath, savedMap);
+    const loaded = loadHandoffAliases(aliasPath);
+    assert.equal(loaded.get("ses_a"), "ses_b");
+    assert.equal(loaded.get("ses_b"), "ses_c");
+
+    const dbPath = path.join(tmp, "opencode.db");
+    const db = new DatabaseSync(dbPath);
+    db.exec(`
+      CREATE TABLE session_message (id TEXT PRIMARY KEY, session_id TEXT, time_created INTEGER, data TEXT);
+      CREATE TABLE session_part (id TEXT PRIMARY KEY, session_id TEXT, message_id TEXT, time_created INTEGER, data TEXT);
+    `);
+    db.prepare("INSERT INTO session_message VALUES (?, ?, ?, ?)").run(
+      "m1", "ses_a", 1000, JSON.stringify({ text: "Build Minecraft 1.12.2 inventory probe tool" })
+    );
+    db.prepare("INSERT INTO session_message VALUES (?, ?, ?, ?)").run(
+      "m2", "ses_b", 2000, JSON.stringify({ text: "tiep tuc" })
+    );
+    db.prepare("INSERT INTO session_message VALUES (?, ?, ?, ?)").run(
+      "m3", "ses_b", 3000, JSON.stringify({ finish: "tool-calls", content: [] })
+    );
+    db.prepare("INSERT INTO session_message VALUES (?, ?, ?, ?)").run(
+      "m4", "ses_b", 4000, JSON.stringify({ finish: "error", error: { status: 429 } })
+    );
+    db.prepare("INSERT INTO session_part VALUES (?, ?, ?, ?, ?)").run(
+      "p1", "ses_b", "m3", 3100,
+      JSON.stringify({ type: "tool", name: "write", state: { status: "completed", input: { filePath: "src/tools/probe.js" } } })
+    );
+    db.prepare("INSERT INTO session_part VALUES (?, ?, ?, ?, ?)").run(
+      "p2", "ses_b", "m3", 3200,
+      JSON.stringify({ type: "text", text: "Probe script written to src/tools/probe.js and ready to run." })
+    );
+    db.close();
+
+    const digest = extractSessionHandoffContext(dbPath, "ses_b", { ancestorIds: ["ses_a"] });
+    assert.ok(digest.includes("Build Minecraft 1.12.2 inventory probe tool"));
+    assert.ok(digest.includes("src/tools/probe.js"));
+    assert.ok(!digest.includes("tiep tuc"));
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});

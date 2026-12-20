@@ -845,12 +845,16 @@ window.studioApi.onOpenSession((payload) => {
   }
   const sid = JSON.stringify(String(payload.sessionId));
   let attempts = 0;
+  let routePushed = false;
   const tryOpen = () => {
     attempts += 1;
     webview
       .executeJavaScript(`
         (() => {
           const sid = ${sid};
+          if (location.pathname && location.pathname.includes(sid)) {
+            return true;
+          }
           const exact =
             document.querySelector('a[href*="' + sid + '"]') ||
             document.querySelector('[data-session-id="' + sid + '"]');
@@ -858,15 +862,29 @@ window.studioApi.onOpenSession((payload) => {
             exact.click();
             return true;
           }
+          if (!${routePushed}) {
+            const templateLink = document.querySelector('a[href*="ses_"]');
+            const baseHref = templateLink ? templateLink.getAttribute("href") : location.pathname;
+            if (baseHref && /ses_[A-Za-z0-9]+/.test(baseHref)) {
+              const nextHref = baseHref.replace(/ses_[A-Za-z0-9]+/, sid);
+              try {
+                window.history.pushState({}, "", nextHref);
+                window.dispatchEvent(new PopStateEvent("popstate"));
+              } catch {}
+              return "pushed";
+            }
+          }
           return false;
         })()
       `)
-      .then((opened) => {
-        if (!opened && attempts < 10 && !openSessionRetryTimer) {
+      .then((res) => {
+        if (res === true) return;
+        if (res === "pushed") routePushed = true;
+        if (attempts < 12 && !openSessionRetryTimer) {
           openSessionRetryTimer = setTimeout(() => {
             openSessionRetryTimer = null;
             tryOpen();
-          }, 400);
+          }, 350);
         }
       })
       .catch(() => {});
@@ -874,7 +892,7 @@ window.studioApi.onOpenSession((payload) => {
   openSessionRetryTimer = setTimeout(() => {
     openSessionRetryTimer = null;
     tryOpen();
-  }, 450);
+  }, 400);
 });
 
 function applyVideoEnabledState(enabled, persist = true) {

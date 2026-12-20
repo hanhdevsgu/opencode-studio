@@ -70,6 +70,11 @@ const { PublicProxyPool, verifyProxyForOpenCode } = require("./publicProxyPool")
 const { PsiphonManager } = require("./psiphonTunnel");
 const { TorManager } = require("./torTunnel");
 const { checkGitAutoUpdate } = require("./gitAutoUpdate");
+const {
+  extractSessionHandoffContext,
+  loadHandoffAliases,
+  saveHandoffAliases,
+} = require("./sessionHandoff");
 
 let mainWindow = null;
 let autoRotateTimer = null;
@@ -129,9 +134,38 @@ let lastRotationCompletedAt = 0;
 let lastRotationVerifiedClean = false;
 let retryRotateTimer = null;
 let standbyRefreshTimer = null;
+const HANDOFF_ALIASES_PATH = path.join(PROFILE_ROOT, "session-handoffs.json");
+const OPENCODE_DB_PATH = path.join(PROFILE_ROOT, "data", "opencode", "opencode.db");
+const PROXY_BURN_COOLDOWN_MS = 10 * 60 * 1000;
+
 const sessionImmediateLimitMap = new Map();
-const handedOffTargetMap = new Map();
+const handedOffTargetMap = loadHandoffAliases(HANDOFF_ALIASES_PATH);
 const retiredAbortThrottle = new Map();
+const proxyBurnedUntilMap = new Map();
+
+function isQuotaRefusalLine(line) {
+  return /FreeTierError|FreeUsageLimitError|QuotaExceeded|used today's free messages/i.test(String(line || ""));
+}
+
+function getAncestorSessionIds(sessionId) {
+  const ancestors = [];
+  let cur = String(sessionId || "");
+  const visited = new Set([cur]);
+  while (cur) {
+    let parent = "";
+    for (const [oldId, nextId] of handedOffTargetMap.entries()) {
+      if (nextId === cur && !visited.has(oldId)) {
+        parent = oldId;
+        break;
+      }
+    }
+    if (!parent) break;
+    visited.add(parent);
+    ancestors.unshift(parent);
+    cur = parent;
+  }
+  return ancestors;
+}
 
 const ROTATE_LOG_PATH = path.join(PROFILE_ROOT, "rotate.log");
 
@@ -341,27 +375,30 @@ async function performRotationByStrategy() {
     if ((strategy === "proxy" || strategy === "proxy-then-warp") && settings.proxyEnabled && rotator.proxies.length > 0) {
       const tried = new Set(prevUpstream ? [prevUpstream] : []);
       const orderedCandidates = [];
+      const nowMs = Date.now();
       for (let i = 0; i < rotator.proxies.length; i++) {
         const next = rotator.rotate();
-        if (next && !tried.has(next)) {
+        if (next && !tried.has(next) && nowMs >= (proxyBurnedUntilMap.get(next) || 0)) {
           tried.add(next);
           orderedCandidates.push(next);
         }
       }
       for (const fallback of rotator.proxies) {
-        if (fallback && !tried.has(fallback)) {
+        if (fallback && !tried.has(fallback) && nowMs >= (proxyBurnedUntilMap.get(fallback) || 0)) {
           tried.add(fallback);
           orderedCandidates.push(fallback);
         }
       }
       for (const candidate of orderedCandidates) {
         if (await verifyAndAttachUpstream(candidate, `proxy -> ${maskProxyUrl(candidate)}`, { checkCliQuota: true })) {
+          proxyBurnedUntilMap.delete(candidate);
           rotator.index = Math.max(0, rotator.proxies.indexOf(candidate));
           broadcastProxyState();
           lastRotationVerifiedClean = true;
           details.push(`proxy -> ${maskProxyUrl(candidate)}`);
           return details.join(" | ");
         }
+        proxyBurnedUntilMap.set(candidate, Date.now() + PROXY_BURN_COOLDOWN_MS);
       }
     }
 
@@ -424,8 +461,8 @@ async function performRotationByStrategy() {
         await warpTunnel.stop();
         warpConsecutiveFails += 1;
         if (warpConsecutiveFails >= 2) {
-          warpCooldownUntil = Date.now() + 15 * 60 * 1000;
-          pushLog("[warp-1.1.1.1] paused 15m after consecutive failures; prioritizing residential P2P");
+          warpCooldownUntil = Date.now() + 30 * 60 * 1000;
+          pushLog("[warp-1.1.1.1] paused 30m after consecutive failures; prioritizing residential P2P");
         }
       }
 
@@ -452,6 +489,7 @@ async function performRotationByStrategy() {
         const lbl = `urnetwork (${urRes.location}) -> ${maskProxyUrl(urRes.httpUrl)}`;
         await attachVerifiedRoute(urRes.httpUrl, lbl, { statusLine: "HTTP/1.1 200 OK", allowDirect: false });
         lastRotationVerifiedClean = Boolean(urRes.cliVerified);
+        setTimeout(() => void prewarmStandbyProxy(), 600);
         details.push(lbl);
         return details.join(" | ");
       }
@@ -664,44 +702,63 @@ async function resolveTargetSessionAndModel(triggerLine, port, auth) {
   return { sessionId, sessionObj, model, modelLabel };
 }
 
-function abortSessionBestEffort(sessionId, port, auth) {
+function interruptSessionBestEffort(sessionId, port, auth) {
   if (!sessionId || !auth) return;
-  void fetch(`http://127.0.0.1:${port}/api/session/${encodeURIComponent(sessionId)}/abort`, {
+  void fetch(`http://127.0.0.1:${port}/api/session/${encodeURIComponent(sessionId)}/interrupt`, {
     method: "POST",
-    headers: { Authorization: auth },
+    headers: { Authorization: auth, "Content-Type": "application/json" },
+    body: JSON.stringify({}),
     signal: AbortSignal.timeout(3000),
   }).catch(() => {});
 }
 
-/** Build a compact continuation session when an oversized session triggers 429 on verified clean IPs. */
+function archiveRetiredSessionBestEffort(sessionId, rawTitle, port, auth) {
+  if (!sessionId || !auth) return;
+  const archivedTitle = `[Da chuyen tiep] ${String(rawTitle || "Session").replace(/^\[Da chuyen tiep\]\s*/i, "").trim()}`;
+  void fetch(`http://127.0.0.1:${port}/api/session/${encodeURIComponent(sessionId)}`, {
+    method: "PATCH",
+    headers: { Authorization: auth, "Content-Type": "application/json" },
+    body: JSON.stringify({ archived: true, title: archivedTitle }),
+    signal: AbortSignal.timeout(3000),
+  }).catch(() => {});
+}
+
+/** Build a compact continuation session when an oversized or capped session triggers 429 on verified clean IPs. */
 async function handoffOverLimitSession(oldSessionId, sessionObj, port, auth) {
   try {
     const headers = { Authorization: auth, "Content-Type": "application/json" };
-    const mRes = await fetch(`http://127.0.0.1:${port}/api/session/${encodeURIComponent(oldSessionId)}/message?limit=18`, {
-      headers: { Authorization: auth },
-      signal: AbortSignal.timeout(5000),
+    let digest = extractSessionHandoffContext(OPENCODE_DB_PATH, oldSessionId, {
+      ancestorIds: getAncestorSessionIds(oldSessionId),
+      maxChars: 4200,
     });
-    const mJson = mRes.ok ? await mRes.json() : null;
-    const items = Array.isArray(mJson?.items) ? mJson.items : Array.isArray(mJson?.data) ? mJson.data : [];
 
-    const lines = [];
-    let totalChars = 0;
-    for (const item of items.slice().reverse()) {
-      if (!item || (item.type !== "user" && item.type !== "assistant")) continue;
-      if (item.finish === "error" || item.error) continue;
-      let txt = typeof item.text === "string" ? item.text : "";
-      if (!txt && Array.isArray(item.content)) {
-        txt = item.content
-          .filter((p) => p && p.type === "text" && typeof p.text === "string")
-          .map((p) => p.text)
-          .join("\n");
+    if (!digest) {
+      const mRes = await fetch(`http://127.0.0.1:${port}/api/session/${encodeURIComponent(oldSessionId)}/message?limit=40`, {
+        headers: { Authorization: auth },
+        signal: AbortSignal.timeout(5000),
+      });
+      const mJson = mRes.ok ? await mRes.json() : null;
+      const items = Array.isArray(mJson?.items) ? mJson.items : Array.isArray(mJson?.data) ? mJson.data : [];
+      const lines = [];
+      let totalChars = 0;
+      for (const item of items.slice().reverse()) {
+        if (!item || (item.type !== "user" && item.type !== "assistant")) continue;
+        if (item.finish === "error" || item.error) continue;
+        let txt = typeof item.text === "string" ? item.text : "";
+        if (!txt && Array.isArray(item.content)) {
+          txt = item.content
+            .filter((p) => p && p.type === "text" && typeof p.text === "string")
+            .map((p) => p.text)
+            .join("\n");
+        }
+        txt = txt.replace(/\s+/g, " ").trim();
+        if (!txt || /^(?:tiep\s*tuc|hi|alo)$/i.test(txt)) continue;
+        const snippet = `[${item.type === "user" ? "User" : "Assistant"}]: ${txt.slice(0, 650)}`;
+        if (totalChars + snippet.length > 3500) break;
+        lines.push(snippet);
+        totalChars += snippet.length;
       }
-      txt = txt.replace(/\s+/g, " ").trim();
-      if (!txt || txt === "tiep tuc") continue;
-      const snippet = `[${item.type === "user" ? "User" : "Assistant"}]: ${txt.slice(0, 650)}`;
-      if (totalChars + snippet.length > 3500) break;
-      lines.push(snippet);
-      totalChars += snippet.length;
+      digest = lines.join("\n");
     }
 
     const rawTitle = String(sessionObj?.title || "Session").replace(/\s*\(Auto-Continue.*\)$/i, "").trim();
@@ -726,10 +783,12 @@ async function handoffOverLimitSession(oldSessionId, sessionObj, port, auth) {
     const newId = cJson?.data?.id || "";
     if (!newId) return false;
 
-    const digest = lines.length > 0 ? lines.join("\n") : "(Khong co tin nhan cu khong loi; hay tiep tuc tac vu truoc.)";
-    const handoffText = `Phien cu (${oldSessionId}) da vuot nguong token/luot cua gateway mien phi. Tom tat ngu canh gan nhat de lam tiep:\n\n${digest}\n\ntiep tuc`;
-    abortSessionBestEffort(oldSessionId, port, auth);
+    const contextBody = digest || "(Khong co ngu canh cu trong DB; hay kiem tra thu muc workspace va tiep tuc tac vu truoc.)";
+    const handoffText = `Phien cu (${oldSessionId}) da cham gioi han moi phien cua gateway mien phi. Tom tat ngu canh & file da lam de tiep tuc lien mach:\n\n${contextBody}\n\ntiep tuc`;
+    interruptSessionBestEffort(oldSessionId, port, auth);
+    archiveRetiredSessionBestEffort(oldSessionId, rawTitle, port, auth);
     handedOffTargetMap.set(oldSessionId, newId);
+    saveHandoffAliases(HANDOFF_ALIASES_PATH, handedOffTargetMap);
     const pRes = await fetch(`http://127.0.0.1:${port}/api/session/${encodeURIComponent(newId)}/prompt`, {
       method: "POST",
       headers,
@@ -780,11 +839,12 @@ async function handleAutoRotateOnLimit(triggerLine) {
       retiredAbortThrottle.set(rawIncomingSid, Date.now());
       const port = Number(settings.port) || 28900;
       const auth = readServerBasicAuthHeader();
-      abortSessionBestEffort(rawIncomingSid, port, auth);
+      interruptSessionBestEffort(rawIncomingSid, port, auth);
+      archiveRetiredSessionBestEffort(rawIncomingSid, "Session", port, auth);
       if (mainWindow && !mainWindow.isDestroyed() && activeTargetSid) {
         mainWindow.webContents.send("studio:openSession", { sessionId: activeTargetSid, title: "" });
       }
-      pushLog(`[auto-rotate] ignored & aborted retired session ${rawIncomingSid} -> ${activeTargetSid}`);
+      pushLog(`[auto-rotate] ignored & interrupted retired session ${rawIncomingSid} -> ${activeTargetSid}`);
     }
     return;
   }
@@ -796,6 +856,7 @@ async function handleAutoRotateOnLimit(triggerLine) {
   }
   try {
     const isStartupCheck = String(triggerLine || "").startsWith("[startup]");
+    const quotaRefusal = isQuotaRefusalLine(triggerLine);
     pushLog(`[auto-rotate] limit detected: ${triggerLine}`);
 
     const port = Number(settings.port) || 28900;
@@ -808,9 +869,9 @@ async function handleAutoRotateOnLimit(triggerLine) {
       incomingSessionObj = resolved.sessionObj;
     }
 
-    if (incomingSid && !isStartupCheck) {
-      const prevEntry = sessionImmediateLimitMap.get(incomingSid) || { count: 0, lastAttachedAt: 0 };
-      if (prevEntry.lastAttachedAt > 0 && Date.now() - prevEntry.lastAttachedAt < 12000) {
+    if (incomingSid && !isStartupCheck && quotaRefusal) {
+      const prevEntry = sessionImmediateLimitMap.get(incomingSid) || { count: 0, lastAttachedAt: 0, freshVerified: false };
+      if (prevEntry.lastAttachedAt > 0 && Date.now() - prevEntry.lastAttachedAt < 15000) {
         prevEntry.count += 1;
       } else {
         prevEntry.count = 0;
@@ -849,7 +910,15 @@ async function handleAutoRotateOnLimit(triggerLine) {
     }
     if (!isStartupCheck) {
       const entry = incomingSid ? sessionImmediateLimitMap.get(incomingSid) : null;
-      if (incomingSid && entry && entry.count >= 2 && lastRotationVerifiedClean && auth) {
+      const shouldHandoff = Boolean(
+        quotaRefusal
+        && incomingSid
+        && entry
+        && lastRotationVerifiedClean
+        && auth
+        && (entry.count >= 2 || (entry.freshVerified && entry.count >= 1))
+      );
+      if (shouldHandoff) {
         if (!incomingSessionObj) {
           const resolved = await resolveTargetSessionAndModel(triggerLine, port, auth);
           incomingSessionObj = resolved.sessionObj;
@@ -860,12 +929,14 @@ async function handleAutoRotateOnLimit(triggerLine) {
         } else {
           await continueSessionAfterRotate(triggerLine);
           entry.lastAttachedAt = Date.now();
+          entry.freshVerified = Boolean(lastRotationVerifiedClean);
         }
       } else {
         const contRes = await continueSessionAfterRotate(triggerLine);
         if (contRes.sessionId && lastRotationVerifiedClean) {
-          const st = sessionImmediateLimitMap.get(contRes.sessionId) || { count: 0, lastAttachedAt: 0 };
+          const st = sessionImmediateLimitMap.get(contRes.sessionId) || { count: 0, lastAttachedAt: 0, freshVerified: false };
           st.lastAttachedAt = Date.now();
+          st.freshVerified = Boolean(lastRotationVerifiedClean);
           sessionImmediateLimitMap.set(contRes.sessionId, st);
         }
       }
@@ -1107,6 +1178,7 @@ ipcMain.handle("studio:saveSettings", async (_ev, next) => {
   settings = writeStudioSettings(mergedResult.settings);
   if (mergedResult.hasProxiesUpdate) {
     rotator.setProxies(mergedResult.parsed.valid);
+    proxyBurnedUntilMap.clear();
   }
   rotator.setEnabled(settings.proxyEnabled);
   rotator.setMode(settings.rotationMode);
@@ -1125,6 +1197,7 @@ ipcMain.handle("studio:saveSettings", async (_ev, next) => {
 });
 
 ipcMain.handle("studio:rotateProxy", async () => {
+  proxyBurnedUntilMap.clear();
   const summary = await performRotationByStrategy();
   pushLog(`[rotator] manual rotation: ${summary}`);
   await serverManager.start({
@@ -1359,6 +1432,14 @@ ipcMain.handle("studio:getTokenStats", async () => refreshAndBroadcastTokenStats
 ipcMain.handle("studio:resetApp", async () => {
   cachedStartupStream = null;
   activeBuiltInWarpUrl = "";
+  handedOffTargetMap.clear();
+  sessionImmediateLimitMap.clear();
+  proxyBurnedUntilMap.clear();
+  try {
+    fs.rmSync(HANDOFF_ALIASES_PATH, { force: true });
+  } catch {
+    // Ignore missing alias file.
+  }
   await urnetwork.stop();
   await warpTunnel.stop();
   settings = resetProfileToClean();
@@ -1395,6 +1476,13 @@ app.whenReady().then(async () => {
     await warpTunnel.stop();
     activeBuiltInWarpUrl = "";
     activeRelayUrl = await localRelay.start(41898).catch(() => localRelay.start(0));
+    const strategyOnBoot = settings.autoRotateStrategy || "warp";
+    const lockDirectOnBoot = settings.autoRotateOnLimit !== false && (
+      (settings.proxyEnabled && rotator.proxies.length > 0)
+      || Boolean(settings.proxyXoayKey)
+      || strategyOnBoot !== "proxy"
+    );
+    localRelay.setAllowDirect(!lockDirectOnBoot);
     localRelay.setUpstream("");
     if (settings.proxyEnabled && rotator.proxies.length > 0) {
       const firstProxy = rotator.getActiveProxy();
