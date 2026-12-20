@@ -154,7 +154,7 @@ function persistRouteHealth() {
 }
 
 function isQuotaRefusalLine(line) {
-  return /FreeTierError|FreeUsageLimitError|QuotaExceeded|used today's free messages/i.test(String(line || ""));
+  return /FreeTierError|FreeUsageLimitError|QuotaExceeded|Free usage limit|used today's free messages/i.test(String(line || ""));
 }
 
 function getAncestorSessionIds(sessionId) {
@@ -860,7 +860,7 @@ async function handleAutoRotateOnLimit(triggerLine) {
       archiveRetiredSessionBestEffort(rawIncomingSid, "Session", port, auth);
     }
     if (activeTargetSid && isSessionLikelyCapped(OPENCODE_DB_PATH, activeTargetSid)) {
-      triggerLine = `sessionID=${activeTargetSid} Free usage limit reached`;
+      triggerLine = `sessionID=${activeTargetSid} QuotaExceeded: Free usage limit reached`;
     } else {
       if (activeTargetSid) emitOpenSession(activeTargetSid, "", port);
       pushLog(`[auto-rotate] ignored & interrupted retired session ${rawIncomingSid} -> ${activeTargetSid}`);
