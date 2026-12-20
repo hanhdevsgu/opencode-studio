@@ -15,12 +15,17 @@ const WARM_META_PATH = path.join(STATE_HOME, "opencode", "warm-meta.json");
 const STATE_SERVICE_JSON_PATH = path.join(STATE_HOME, "opencode", "service.json");
 const OPENCODE_LOG_PATH = path.join(DATA_HOME, "opencode", "log", "opencode.log");
 
+function isForeignInfiniteCliDir(name = "") {
+  return /rune|infinite/i.test(String(name || ""));
+}
+
 function resolveOpenCodeCliPath(overridePath = "") {
   if (overridePath && fs.existsSync(overridePath)) {
     return overridePath;
   }
 
   const localAppData = process.env.LOCALAPPDATA || path.join(os.homedir(), "AppData", "Local");
+  const appData = process.env.APPDATA || path.join(os.homedir(), "AppData", "Roaming");
   const programsDir = path.join(localAppData, "Programs");
   const candidates = [
     process.env.OPENCODE_CLI_PATH,
@@ -28,8 +33,9 @@ function resolveOpenCodeCliPath(overridePath = "") {
     path.join(programsDir, "OpenCode", "opencode-cli.exe"),
     path.join(programsDir, "OpenCode", "resources", "opencode-cli.exe"),
     path.join(programsDir, "ai.opencode.desktop", "resources", "opencode-cli.exe"),
-    path.join(programsDir, "OpenCode Rune", "opencode-cli.exe"),
-    path.join(programsDir, "OpenCode-Infinite", "opencode-cli.exe"),
+    path.join(os.homedir(), ".local", "bin", "opencode.exe"),
+    path.join(os.homedir(), ".local", "bin", "opencode.cmd"),
+    path.join(appData, "npm", "opencode.cmd"),
   ].filter(Boolean);
 
   for (const candidate of candidates) {
@@ -40,7 +46,7 @@ function resolveOpenCodeCliPath(overridePath = "") {
 
   try {
     for (const entry of fs.readdirSync(programsDir, { withFileTypes: true })) {
-      if (!entry.isDirectory()) continue;
+      if (!entry.isDirectory() || isForeignInfiniteCliDir(entry.name)) continue;
       for (const sub of [
         path.join(programsDir, entry.name, "opencode-cli.exe"),
         path.join(programsDir, entry.name, "resources", "opencode-cli.exe"),
@@ -276,7 +282,8 @@ class OpenCodeServerManager {
         !/^socks/i.test(String(meta.proxyUrl || "")) &&
         Number(meta.port) === this.port &&
         Boolean(meta.agentsIsolated) === agentsIsolated &&
-        String(meta.proxyUrl || "") === activeProxyUrl;
+        String(meta.proxyUrl || "") === activeProxyUrl &&
+        String(meta.cliPath || "") === String(this.cliPath || "");
 
       if (probe.ok && metaMatches) {
         this.warmPid = probe.pid;
@@ -367,6 +374,7 @@ class OpenCodeServerManager {
       writeWarmMeta({
         pid: this.warmPid,
         port: this.port,
+        cliPath: this.cliPath,
         agentsIsolated,
         proxyUrl: activeProxyUrl,
       });

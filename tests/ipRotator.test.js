@@ -894,3 +894,39 @@ test("SessionRecoveryCoordinator watches SSE, cleans trailing retries, and resum
     await new Promise((resolve) => srv.close(resolve));
   }
 });
+
+test("resolveOpenCodeCliPath ignores OpenCode Rune/Infinite directories unless explicitly overridden", () => {
+  const fs = require("node:fs");
+  const path = require("node:path");
+  const os = require("node:os");
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "oc-cli-res-"));
+  const prevLocal = process.env.LOCALAPPDATA;
+  const prevAppData = process.env.APPDATA;
+  const prevCliEnv = process.env.OPENCODE_CLI_PATH;
+  try {
+    const programs = path.join(tmp, "Programs");
+    fs.mkdirSync(path.join(programs, "OpenCode Rune"), { recursive: true });
+    fs.mkdirSync(path.join(programs, "OpenCode-Infinite"), { recursive: true });
+    fs.writeFileSync(path.join(programs, "OpenCode Rune", "opencode-cli.exe"), "rune");
+    fs.writeFileSync(path.join(programs, "OpenCode-Infinite", "opencode-cli.exe"), "inf");
+    process.env.LOCALAPPDATA = tmp;
+    process.env.APPDATA = tmp;
+    delete process.env.OPENCODE_CLI_PATH;
+
+    const { resolveOpenCodeCliPath } = require("../src/main/opencodeManager");
+    const picked = resolveOpenCodeCliPath("");
+    assert.equal(picked.includes("OpenCode Rune"), false, "must not auto-pick OpenCode Rune");
+    assert.equal(picked.includes("OpenCode-Infinite"), false, "must not auto-pick OpenCode-Infinite");
+
+    const mgrSrc = fs.readFileSync(path.join(__dirname, "..", "src", "main", "opencodeManager.js"), "utf8");
+    assert.ok(mgrSrc.includes("String(meta.cliPath || \"\") === String(this.cliPath || \"\")"), "warm attach must check cliPath");
+  } finally {
+    if (prevLocal === undefined) delete process.env.LOCALAPPDATA;
+    else process.env.LOCALAPPDATA = prevLocal;
+    if (prevAppData === undefined) delete process.env.APPDATA;
+    else process.env.APPDATA = prevAppData;
+    if (prevCliEnv === undefined) delete process.env.OPENCODE_CLI_PATH;
+    else process.env.OPENCODE_CLI_PATH = prevCliEnv;
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
