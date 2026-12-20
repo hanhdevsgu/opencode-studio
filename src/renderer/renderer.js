@@ -836,6 +836,35 @@ window.studioApi.onStreamReady((payload) => {
 window.studioApi.onAutoRotated(() => {
   pendingAutoRetryAfterRotate = false;
 });
+window.studioApi.onOpenSession((payload) => {
+  if (!payload || !payload.sessionId) return;
+  const sid = JSON.stringify(String(payload.sessionId));
+  const title = JSON.stringify(String(payload.title || ""));
+  setTimeout(() => {
+    webview
+      .executeJavaScript(`
+        (() => {
+          const sid = ${sid};
+          const title = ${title};
+          const byHref = document.querySelector('a[href*="' + sid + '"]');
+          if (byHref && typeof byHref.click === "function") {
+            byHref.click();
+            return true;
+          }
+          if (title) {
+            const btns = [...document.querySelectorAll("a, button, [role='listitem'], [role='option']")];
+            const hit = btns.find((el) => (el.textContent || "").includes(title));
+            if (hit && typeof hit.click === "function") {
+              hit.click();
+              return true;
+            }
+          }
+          return false;
+        })()
+      `)
+      .catch(() => {});
+  }, 500);
+});
 
 function applyVideoEnabledState(enabled, persist = true) {
   const hasSource = activeMediaMode !== "none";

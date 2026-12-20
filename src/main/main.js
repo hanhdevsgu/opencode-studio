@@ -88,7 +88,7 @@ const rotator = new ProxyRotator(parseProxyList(settings.proxiesRaw).valid);
 rotator.setEnabled(settings.proxyEnabled);
 rotator.setMode(settings.rotationMode);
 
-const rateLimitGuard = new AutoRotateGuard(1500);
+const rateLimitGuard = new AutoRotateGuard(800);
 const ipTokenTracker = new IpTokenTracker();
 const warpTunnel = new WarpTunnelManager({
   profileRoot: PROFILE_ROOT,
@@ -117,8 +117,25 @@ let activeBuiltInWarpUrl = "";
 let activeRelayUrl = "";
 let lastProxyXoayExitIp = "";
 let lastProxyXoayUrl = "";
+let standbyProxy = null;
+let standbyPrewarmPromise = null;
+let activeUrnetworkJwt = "";
+let activeUrnetworkClientId = "";
+let warpConsecutiveFails = 0;
+let warpCooldownUntil = 0;
+let lastRotationCompletedAt = 0;
+let lastRotationVerifiedClean = false;
+let retryRotateTimer = null;
+const sessionImmediateLimitMap = new Map();
 
 const ROTATE_LOG_PATH = path.join(PROFILE_ROOT, "rotate.log");
+
+function parseLogTimestampMs(line) {
+  const m = String(line || "").match(/timestamp=([^\s]+)/);
+  if (!m) return 0;
+  const t = Date.parse(m[1]);
+  return Number.isFinite(t) ? t : 0;
+}
 
 function pushLog(line) {
   if (typeof line === "string" && line.trim()) {
@@ -128,9 +145,15 @@ function pushLog(line) {
       // Ignore rotate log write errors.
     }
   }
-  const isInternalStatus = /^\[(?:proxy|auto-rotate|gate|warp-|psiphon|urnetwork|tor|studio|rotator|proxy-pool|proxyxoay)/i.test(String(line || ""));
-  if (!isInternalStatus && isRateLimitLogLine(line) && rateLimitGuard.canTrigger()) {
-    void handleAutoRotateOnLimit(line);
+  const isInternalStatus = /^\[(?:proxy|auto-rotate|gate|warp-|psiphon|urnetwork|tor|studio|rotator|proxy-pool|proxyxoay|standby)/i.test(String(line || ""));
+  if (!isInternalStatus && isRateLimitLogLine(line) && settings.autoRotateOnLimit !== false) {
+    const logTs = parseLogTimestampMs(line);
+    if (logTs > 0 && lastRotationCompletedAt > 0 && logTs < lastRotationCompletedAt - 400) {
+      return;
+    }
+    if (rateLimitGuard.canTrigger()) {
+      void handleAutoRotateOnLimit(line);
+    }
   }
 }
 
@@ -171,16 +194,28 @@ async function fetchProxyXoayUpstream(apiKey) {
   }
 }
 
+async function attachVerifiedRoute(url, label, { statusLine = "HTTP/1.1 200 OK", allowDirect = false } = {}) {
+  localRelay.setAllowDirect(allowDirect);
+  activeBuiltInWarpUrl = url;
+  localRelay.setUpstream(activeBuiltInWarpUrl);
+  const snap = ipTokenTracker.onIpRotated();
+  if (mainWindow && !mainWindow.isDestroyed()) {
+    mainWindow.webContents.send("studio:tokenStats", snap);
+  }
+  pushLog(`[gate] verified 100% -> ${label} (${statusLine})`);
+  return true;
+}
+
 async function verifyAndAttachUpstream(url, label, { checkCliQuota = true, skipHttpGate = false } = {}) {
   if (!url) return false;
   let gate = { ok: true, statusLine: "HTTP/1.1 200 OK" };
   if (!skipHttpGate) {
-    gate = await verifyProxyForOpenCode(url, 6000);
+    gate = await verifyProxyForOpenCode(url, 5500);
     const isLoopback = /^http:\/\/127\.0\.0\.1:/i.test(String(url));
     const retryableReason = /connect-timeout|tls-timeout|tls-error|empty-tls|connect-error/i.test(gate.reason || "");
     if (!gate.ok && isLoopback && retryableReason && !appQuitting) {
-      await new Promise((r) => setTimeout(r, 1000));
-      gate = await verifyProxyForOpenCode(url, 6000);
+      await new Promise((r) => setTimeout(r, 800));
+      gate = await verifyProxyForOpenCode(url, 5500);
     }
     if (!gate.ok) {
       pushLog(`[gate] rejected ${label} (${gate.reason})`);
@@ -190,21 +225,14 @@ async function verifyAndAttachUpstream(url, label, { checkCliQuota = true, skipH
   }
   if (checkCliQuota) {
     const cliPath = resolveOpenCodeCliPath(settings.cliPathOverride);
-    const cliRes = await probeOpencodeCliQuota(url, cliPath, 12000);
+    const cliRes = await probeOpencodeCliQuota(url, cliPath, 10000);
     if (!cliRes.ok) {
       pushLog(`[gate] rejected ${label} (cli:${cliRes.reason})`);
       publicProxyPool.markBurned(url);
       return false;
     }
   }
-  activeBuiltInWarpUrl = url;
-  localRelay.setUpstream(activeBuiltInWarpUrl);
-  const snap = ipTokenTracker.onIpRotated();
-  if (mainWindow && !mainWindow.isDestroyed()) {
-    mainWindow.webContents.send("studio:tokenStats", snap);
-  }
-  pushLog(`[gate] verified 100% -> ${label} (${gate.statusLine || "OK"})`);
-  return true;
+  return attachVerifiedRoute(url, label, { statusLine: gate.statusLine || "HTTP/1.1 200 OK", allowDirect: false });
 }
 
 async function tryCachedCleanProxies(limit = 3, details = []) {
@@ -220,189 +248,284 @@ async function tryCachedCleanProxies(limit = 3, details = []) {
   return "";
 }
 
+/** Pre-warm 1 quota-verified standby URnetwork node on a separate guest account for instant limit failover. */
+async function prewarmStandbyProxy() {
+  if (appQuitting || settings.proxyXoayKey || settings.autoRotateOnLimit === false) return null;
+  if (standbyProxy && Date.now() - standbyProxy.verifiedAt < 3 * 60 * 1000) {
+    return standbyProxy;
+  }
+  if (standbyPrewarmPromise) return standbyPrewarmPromise;
+
+  standbyPrewarmPromise = (async () => {
+    try {
+      await urnetwork.ensureAccountPool(3);
+      const accounts = urnetwork.readState().accounts;
+      if (accounts.length <= 1 && activeUrnetworkJwt) {
+        return null;
+      }
+      const cliPath = resolveOpenCodeCliPath(settings.cliPathOverride);
+      const res = await urnetwork.rotate({
+        maxAttempts: 6,
+        cliPath,
+        skipBestAvailable: true,
+        verifyCliQuota: true,
+        excludeAccounts: activeUrnetworkJwt ? [activeUrnetworkJwt] : [],
+        excludeLocationIds: standbyProxy?.locationId ? [standbyProxy.locationId] : [],
+        commitActive: false,
+      });
+      if (!res.ok || !res.httpUrl || appQuitting) return null;
+      standbyProxy = {
+        url: res.httpUrl,
+        label: `urnetwork (${res.location}) -> ${maskProxyUrl(res.httpUrl)}`,
+        source: "urnetwork",
+        jwt: res.jwt,
+        clientId: res.clientId,
+        locationId: res.locationId,
+        verifiedAt: Date.now(),
+      };
+      pushLog(`[standby] ready -> ${standbyProxy.label}`);
+      return standbyProxy;
+    } catch {
+      return null;
+    } finally {
+      standbyPrewarmPromise = null;
+    }
+  })();
+  return standbyPrewarmPromise;
+}
+
 async function performRotationByStrategy() {
   const strategy = settings.autoRotateStrategy || "warp";
   const details = [];
   const prevUpstream = activeBuiltInWarpUrl;
 
+  lastRotationVerifiedClean = false;
+  localRelay.setRotating(true);
+
   if (prevUpstream) {
     activeBuiltInWarpUrl = "";
     localRelay.setUpstream("");
   }
-
-  if ((strategy === "proxy" || strategy === "proxy-then-warp") && settings.proxyEnabled && rotator.proxies.length > 0) {
-    const startIdx = rotator.proxies.length;
-    for (let i = 0; i < startIdx; i++) {
-      const next = rotator.rotate();
-      if (!next || (next === prevUpstream && rotator.proxies.length <= 1)) {
-        continue;
-      }
-      if (await verifyAndAttachUpstream(next, `proxy -> ${maskProxyUrl(next)}`, { checkCliQuota: true })) {
-        broadcastProxyState();
-        details.push(`proxy -> ${maskProxyUrl(next)}`);
-        return details.join(" | ");
-      }
-    }
+  if (activeUrnetworkJwt && activeUrnetworkClientId) {
+    const oldJwt = activeUrnetworkJwt;
+    const oldCid = activeUrnetworkClientId;
+    activeUrnetworkJwt = "";
+    activeUrnetworkClientId = "";
+    void urnetwork.releaseClient(oldJwt, oldCid);
   }
 
-  if (strategy === "warp" || strategy === "proxy-then-warp") {
-    if (prevUpstream && !prevUpstream.includes("bringyour.com")) {
-      publicProxyPool.markBurned(prevUpstream);
-    }
-
-    // 0. Priority Vietnamese rotating residential proxy (proxyxoay.shop / bestproxy.vn):
-    //    rotate ONCE per limit event, stay on that IP until it hits a limit.
-    if (settings.proxyXoayKey) {
-      let pxRes = await fetchProxyXoayUpstream(settings.proxyXoayKey);
-      const waitMatch = !pxRes.ok ? String(pxRes.reason || "").match(/Con\s+(\d+)\s*s/i) : null;
-      if (waitMatch && !appQuitting) {
-        const waitSec = Math.min(65, Math.max(1, Number(waitMatch[1]) + 1));
-        pushLog(`[proxyxoay] waiting ${waitSec}s cooldown for next IP...`);
-        await new Promise((r) => setTimeout(r, waitSec * 1000));
-        if (!appQuitting) {
-          pxRes = await fetchProxyXoayUpstream(settings.proxyXoayKey);
+  try {
+    if ((strategy === "proxy" || strategy === "proxy-then-warp") && settings.proxyEnabled && rotator.proxies.length > 0) {
+      const startIdx = rotator.proxies.length;
+      for (let i = 0; i < startIdx; i++) {
+        const next = rotator.rotate();
+        if (!next || (next === prevUpstream && rotator.proxies.length <= 1)) {
+          continue;
         }
-      }
-      if (pxRes.ok && (await probeHttpConnect(pxRes.url, "opencode.ai:443", 5000))) {
-        await psiphon.stop();
-        lastProxyXoayUrl = pxRes.url;
-        lastProxyXoayExitIp = pxRes.exitIp || "";
-        activeBuiltInWarpUrl = pxRes.url;
-        localRelay.setUpstream(activeBuiltInWarpUrl);
-        const snap = ipTokenTracker.onIpRotated();
-        if (mainWindow && !mainWindow.isDestroyed()) {
-          mainWindow.webContents.send("studio:tokenStats", snap);
+        if (await verifyAndAttachUpstream(next, `proxy -> ${maskProxyUrl(next)}`, { checkCliQuota: true })) {
+          broadcastProxyState();
+          lastRotationVerifiedClean = true;
+          details.push(`proxy -> ${maskProxyUrl(next)}`);
+          return details.join(" | ");
         }
-        const lbl = `proxyxoay (${pxRes.isp || "vn"} ${pxRes.location || ""}) -> ${pxRes.exitIp || maskProxyUrl(pxRes.url)}`;
-        pushLog(`[auto-rotate] attached ${lbl}`);
-        details.push(lbl);
-        return details.join(" | ");
-      }
-      if (!pxRes.ok) {
-        pushLog(`[proxyxoay] skipped (${pxRes.reason})`);
-      }
-      if (lastProxyXoayUrl && (await probeHttpConnect(lastProxyXoayUrl, "opencode.ai:443", 4000))) {
-        await psiphon.stop();
-        activeBuiltInWarpUrl = lastProxyXoayUrl;
-        localRelay.setUpstream(activeBuiltInWarpUrl);
-        details.push(`proxyxoay (active) -> ${maskProxyUrl(lastProxyXoayUrl)}`);
-        return details.join(" | ");
       }
     }
 
-    // 1. Fast path: Cloudflare WARP / 1.1.1.1 isolated WireProxy tunnel (up to 2 fresh identities).
-    if (warpTunnel.isAvailable()) {
-      for (let wTry = 0; wTry < 2; wTry++) {
+    if (strategy === "warp" || strategy === "proxy-then-warp") {
+      if (prevUpstream && !prevUpstream.includes("bringyour.com")) {
+        publicProxyPool.markBurned(prevUpstream);
+      }
+
+      // 0. Priority Vietnamese rotating residential proxy (proxyxoay.shop / bestproxy.vn).
+      if (settings.proxyXoayKey) {
+        let pxRes = await fetchProxyXoayUpstream(settings.proxyXoayKey);
+        const waitMatch = !pxRes.ok ? String(pxRes.reason || "").match(/Con\s+(\d+)\s*s/i) : null;
+        if (waitMatch && !appQuitting) {
+          const waitSec = Math.min(65, Math.max(1, Number(waitMatch[1]) + 1));
+          pushLog(`[proxyxoay] waiting ${waitSec}s cooldown for next IP...`);
+          await new Promise((r) => setTimeout(r, waitSec * 1000));
+          if (!appQuitting) {
+            pxRes = await fetchProxyXoayUpstream(settings.proxyXoayKey);
+          }
+        }
+        if (pxRes.ok && (await probeHttpConnect(pxRes.url, "opencode.ai:443", 5000))) {
+          await psiphon.stop();
+          lastProxyXoayUrl = pxRes.url;
+          lastProxyXoayExitIp = pxRes.exitIp || "";
+          const lbl = `proxyxoay (${pxRes.isp || "vn"} ${pxRes.location || ""}) -> ${pxRes.exitIp || maskProxyUrl(pxRes.url)}`;
+          await attachVerifiedRoute(pxRes.url, lbl, { statusLine: "HTTP/1.1 200 OK", allowDirect: false });
+          lastRotationVerifiedClean = true;
+          details.push(lbl);
+          return details.join(" | ");
+        }
+        if (!pxRes.ok) {
+          pushLog(`[proxyxoay] skipped (${pxRes.reason})`);
+        }
+        if (lastProxyXoayUrl && (await probeHttpConnect(lastProxyXoayUrl, "opencode.ai:443", 4000))) {
+          await psiphon.stop();
+          const lbl = `proxyxoay (active) -> ${maskProxyUrl(lastProxyXoayUrl)}`;
+          await attachVerifiedRoute(lastProxyXoayUrl, lbl, { statusLine: "HTTP/1.1 200 OK", allowDirect: false });
+          details.push(lbl);
+          return details.join(" | ");
+        }
+      }
+
+      // 1. Instant failover: pop pre-warmed standby URnetwork route if still fresh & alive.
+      if (standbyProxy) {
+        const cand = standbyProxy;
+        standbyProxy = null;
+        const freshEnough = Date.now() - cand.verifiedAt < 4 * 60 * 1000;
+        if (freshEnough && (await probeHttpConnect(cand.url, "opencode.ai:443", 2200))) {
+          await psiphon.stop();
+          activeUrnetworkJwt = cand.jwt;
+          activeUrnetworkClientId = cand.clientId;
+          await attachVerifiedRoute(cand.url, `${cand.label} [standby]`, { statusLine: "HTTP/1.1 200 OK", allowDirect: false });
+          lastRotationVerifiedClean = true;
+          details.push(`${cand.label} [standby]`);
+          return details.join(" | ");
+        }
+        void urnetwork.releaseClient(cand.jwt, cand.clientId);
+      }
+
+      // 2. Quick WARP attempt only when WARP is not in cooldown after consecutive failures.
+      if (warpTunnel.isAvailable() && Date.now() >= warpCooldownUntil) {
         const warpRes = await warpTunnel.rotate();
         if (warpRes.ok && warpRes.httpUrl && (await verifyAndAttachUpstream(warpRes.httpUrl, `warp-1.1.1.1 -> ${warpRes.httpUrl}`))) {
+          warpConsecutiveFails = 0;
+          warpCooldownUntil = 0;
           await psiphon.stop();
+          lastRotationVerifiedClean = true;
           details.push(`warp-1.1.1.1 -> ${warpRes.httpUrl}`);
           return details.join(" | ");
         }
         await warpTunnel.stop();
+        warpConsecutiveFails += 1;
+        if (warpConsecutiveFails >= 2) {
+          warpCooldownUntil = Date.now() + 5 * 60 * 1000;
+          pushLog("[warp-1.1.1.1] paused 5m after consecutive failures; prioritizing residential P2P");
+        }
       }
-    }
-    const cliRes = await rotateWarp();
-    if (cliRes.installed && cliRes.ok && cliRes.proxyUrl && (await verifyAndAttachUpstream(cliRes.proxyUrl, `warp-cli -> ${cliRes.proxyUrl}`))) {
-      await psiphon.stop();
-      details.push(`warp-cli -> ${cliRes.proxyUrl}`);
-      return details.join(" | ");
-    }
 
-    // 2. Pop already pre-warmed cached public proxies only (no blocking batch scan here).
-    const cachedHit = await tryCachedCleanProxies(3, details);
-    if (cachedHit) return cachedHit;
-
-    // 3. Residential P2P path: URnetwork (try best-available once, then diverse countries).
-    for (let urTry = 0; urTry < 3; urTry++) {
-      const urRes = await urnetwork.rotate({ maxAttempts: 4, skipBestAvailable: urTry > 0 });
-      if (!urRes.ok) {
-        pushLog(`[urnetwork] fallback (${urRes.reason})`);
-        break;
-      }
-      if (await verifyAndAttachUpstream(urRes.httpUrl, `urnetwork (${urRes.location}) -> ${maskProxyUrl(urRes.httpUrl)}`)) {
-        await psiphon.stop();
-        details.push(`urnetwork (${urRes.location}) -> ${maskProxyUrl(urRes.httpUrl)}`);
-        return details.join(" | ");
-      }
-    }
-
-    // 3b. Check newly harvested public proxies before falling back to slower tunnels.
-    const lateCachedHit = await tryCachedCleanProxies(4, details);
-    if (lateCachedHit) return lateCachedHit;
-
-    // 3c. If switching away from an exhausted proxy/VPN, verify if direct host IP is clean.
-    if (prevUpstream) {
+      // 3. Primary unlimited path: URnetwork multi-country search with inline quota verification.
       const cliPath = resolveOpenCodeCliPath(settings.cliPathOverride);
-      const directRes = await probeOpencodeCliQuota("", cliPath, 8000);
-      if (directRes.ok) {
+      const urRes = await urnetwork.rotate({
+        maxAttempts: 10,
+        cliPath,
+        skipBestAvailable: Boolean(prevUpstream),
+        verifyCliQuota: true,
+        excludeAccounts: standbyProxy?.jwt ? [standbyProxy.jwt] : [],
+        commitActive: true,
+      });
+      if (urRes.ok && urRes.httpUrl) {
         await psiphon.stop();
-        activeBuiltInWarpUrl = "";
-        localRelay.setUpstream("");
-        const snap = ipTokenTracker.onIpRotated();
-        if (mainWindow && !mainWindow.isDestroyed()) {
-          mainWindow.webContents.send("studio:tokenStats", snap);
-        }
-        pushLog("[gate] verified 100% -> direct host IP");
-        details.push("direct (clean host IP)");
+        activeUrnetworkJwt = urRes.jwt || "";
+        activeUrnetworkClientId = urRes.clientId || "";
+        const lbl = `urnetwork (${urRes.location}) -> ${maskProxyUrl(urRes.httpUrl)}`;
+        await attachVerifiedRoute(urRes.httpUrl, lbl, { statusLine: "HTTP/1.1 200 OK", allowDirect: false });
+        lastRotationVerifiedClean = Boolean(urRes.cliVerified);
+        details.push(lbl);
         return details.join(" | ");
       }
-      pushLog(`[gate] direct host IP rejected (${directRes.reason})`);
-    }
+      pushLog(`[urnetwork] fallback (${urRes.reason})`);
 
-    // 4. Psiphon tunnel (quick bounded check across clean regions).
-    if (psiphon.isAvailable()) {
-      for (let psTry = 0; psTry < 2; psTry++) {
-        const psiRes = await psiphon.rotate({ maxAttempts: 2 });
-        if (!psiRes.ok) {
-          pushLog(`[psiphon] fallback (${psiRes.reason})`);
-          break;
-        }
-        if (await verifyAndAttachUpstream(psiRes.httpUrl, `psiphon (${psiRes.region}) -> ${psiRes.exitIp}`)) {
-          details.push(`psiphon (${psiRes.region}) -> ${psiRes.exitIp}`);
+      // 4. Cached pre-warmed public proxies.
+      const cachedHit = await tryCachedCleanProxies(3, details);
+      if (cachedHit) {
+        lastRotationVerifiedClean = true;
+        return cachedHit;
+      }
+
+      // 5. Fallback to warp-cli daemon if installed and not in cooldown.
+      if (Date.now() >= warpCooldownUntil) {
+        const cliRes = await rotateWarp();
+        if (cliRes.installed && cliRes.ok && cliRes.proxyUrl && (await verifyAndAttachUpstream(cliRes.proxyUrl, `warp-cli -> ${cliRes.proxyUrl}`))) {
+          await psiphon.stop();
+          lastRotationVerifiedClean = true;
+          details.push(`warp-cli -> ${cliRes.proxyUrl}`);
           return details.join(" | ");
         }
-        psiphon.burnedIps.add(psiRes.exitIp);
-        await psiphon.stop();
       }
-    }
 
-    // 5. Tor multi-circuit exit rotation (NEWNYM).
-    if (torTunnel.isAvailable()) {
-      if (prevUpstream && prevUpstream.includes("127.0.0.1:19050") && torTunnel.currentIp) {
-        torTunnel.markBurned(torTunnel.currentIp);
-      }
-      let torAttached = false;
-      for (let torTry = 0; torTry < 5; torTry++) {
-        const torRes = await torTunnel.rotate({ maxAttempts: 2 });
-        if (!torRes.ok) {
-          pushLog(`[tor] fallback (${torRes.reason})`);
-          break;
-        }
-        if (await verifyAndAttachUpstream(torRes.socksUrl, `tor -> ${torRes.exitIp}`)) {
+      // 6. Check if direct host IP has reset and is clean.
+      if (prevUpstream) {
+        const directRes = await probeOpencodeCliQuota("", cliPath, 8000);
+        if (directRes.ok) {
           await psiphon.stop();
-          details.push(`tor -> ${torRes.exitIp}`);
-          torAttached = true;
-          break;
+          localRelay.setAllowDirect(true);
+          activeBuiltInWarpUrl = "";
+          localRelay.setUpstream("");
+          const snap = ipTokenTracker.onIpRotated();
+          if (mainWindow && !mainWindow.isDestroyed()) {
+            mainWindow.webContents.send("studio:tokenStats", snap);
+          }
+          lastRotationVerifiedClean = true;
+          pushLog("[gate] verified 100% -> direct host IP");
+          details.push("direct (clean host IP)");
+          return details.join(" | ");
         }
-        torTunnel.markBurned(torRes.exitIp);
+        localRelay.setAllowDirect(false);
+        pushLog(`[gate] direct host IP rejected (${directRes.reason})`);
       }
-      if (torAttached) return details.join(" | ");
+
+      // 7. Psiphon tunnel.
+      if (psiphon.isAvailable()) {
+        for (let psTry = 0; psTry < 2; psTry++) {
+          const psiRes = await psiphon.rotate({ maxAttempts: 2 });
+          if (!psiRes.ok) {
+            pushLog(`[psiphon] fallback (${psiRes.reason})`);
+            break;
+          }
+          if (await verifyAndAttachUpstream(psiRes.httpUrl, `psiphon (${psiRes.region}) -> ${psiRes.exitIp}`)) {
+            lastRotationVerifiedClean = true;
+            details.push(`psiphon (${psiRes.region}) -> ${psiRes.exitIp}`);
+            return details.join(" | ");
+          }
+          psiphon.burnedIps.add(psiRes.exitIp);
+          await psiphon.stop();
+        }
+      }
+
+      // 8. Tor multi-circuit exit rotation (NEWNYM).
+      if (torTunnel.isAvailable()) {
+        if (prevUpstream && prevUpstream.includes("127.0.0.1:19050") && torTunnel.currentIp) {
+          torTunnel.markBurned(torTunnel.currentIp);
+        }
+        let torAttached = false;
+        for (let torTry = 0; torTry < 4; torTry++) {
+          const torRes = await torTunnel.rotate({ maxAttempts: 2 });
+          if (!torRes.ok) {
+            pushLog(`[tor] fallback (${torRes.reason})`);
+            break;
+          }
+          if (await verifyAndAttachUpstream(torRes.socksUrl, `tor -> ${torRes.exitIp}`)) {
+            await psiphon.stop();
+            lastRotationVerifiedClean = true;
+            details.push(`tor -> ${torRes.exitIp}`);
+            torAttached = true;
+            break;
+          }
+          torTunnel.markBurned(torRes.exitIp);
+        }
+        if (torAttached) return details.join(" | ");
+      }
+
+      // 9. Live scan fallback: fresh HTTP/HTTPS/SOCKS5/SOCKS4 proxies.
+      for (let sTry = 0; sTry < 4; sTry++) {
+        const scanned = await publicProxyPool.popCleanProxy({ maxBatches: sTry === 0 ? 1 : 0, verifyOnPop: true });
+        if (!scanned) break;
+        if (await verifyAndAttachUpstream(scanned, `proxy-pool -> ${maskProxyUrl(scanned)}`, { skipHttpGate: true })) {
+          await psiphon.stop();
+          lastRotationVerifiedClean = true;
+          details.push(`proxy-pool -> ${maskProxyUrl(scanned)}`);
+          return details.join(" | ");
+        }
+      }
     }
 
-    // 6. Live scan fallback: fresh HTTP/HTTPS/SOCKS5/SOCKS4 proxies if all fast tunnels failed.
-    for (let sTry = 0; sTry < 4; sTry++) {
-      const scanned = await publicProxyPool.popCleanProxy({ maxBatches: sTry === 0 ? 1 : 0, verifyOnPop: true });
-      if (!scanned) break;
-      if (await verifyAndAttachUpstream(scanned, `proxy-pool -> ${maskProxyUrl(scanned)}`, { skipHttpGate: true })) {
-        await psiphon.stop();
-        details.push(`proxy-pool -> ${maskProxyUrl(scanned)}`);
-        return details.join(" | ");
-      }
-    }
+    return details.join(" | ") || "no active rotation target";
+  } finally {
+    localRelay.setRotating(false);
   }
-
-  return details.join(" | ") || "no active rotation target";
 }
 
 function getEffectiveProxyRotator() {
@@ -425,6 +548,9 @@ function getEffectiveProxyRotator() {
 }
 
 function readServerBasicAuthHeader() {
+  if (serverManager.authToken) {
+    return `Basic ${Buffer.from(`opencode:${serverManager.authToken}`).toString("base64")}`;
+  }
   try {
     const svcPath = path.join(PROFILE_ROOT, "state", "opencode", "service.json");
     const svc = JSON.parse(fs.readFileSync(svcPath, "utf8"));
@@ -446,73 +572,202 @@ function readServerBasicAuthHeader() {
   return "";
 }
 
-async function continueSessionAfterRotate(triggerLine) {
-  const port = Number(settings.port) || 28900;
-  const auth = readServerBasicAuthHeader();
-  if (!auth) return;
-
-  const headers = { Authorization: auth, "Content-Type": "application/json" };
+async function resolveTargetSessionAndModel(triggerLine, port, auth) {
   let sessionId = String(triggerLine || "").match(/sessionID=(ses_[^\s"']+)/)?.[1] || "";
-
+  let sessionObj = null;
   if (!sessionId) {
     try {
-      const sRes = await fetch(`http://127.0.0.1:${port}/api/session`, {
+      const sRes = await fetch(`http://127.0.0.1:${port}/api/session?limit=1`, {
         headers: { Authorization: auth },
-        signal: AbortSignal.timeout(5000),
+        signal: AbortSignal.timeout(4000),
       });
       if (sRes.ok) {
         const sJson = await sRes.json();
-        sessionId = sJson?.data?.[0]?.id || "";
+        sessionObj = sJson?.data?.[0] || null;
+        sessionId = sessionObj?.id || "";
       }
     } catch {
-      return;
+      return { sessionId: "", sessionObj: null, modelLabel: "current-model" };
     }
   }
-  if (!sessionId) return;
+  if (!sessionId) return { sessionId: "", sessionObj: null, modelLabel: "current-model" };
 
-  let lastModel = null;
-  try {
-    const mRes = await fetch(`http://127.0.0.1:${port}/api/session/${encodeURIComponent(sessionId)}/message?limit=4`, {
-      headers: { Authorization: auth },
-      signal: AbortSignal.timeout(4000),
-    });
-    if (mRes.ok) {
-      const mJson = await mRes.json();
-      const msgs = Array.isArray(mJson?.data) ? mJson.data : [];
-      const withModel = msgs.find((m) => m?.model?.providerID && m?.model?.modelID);
-      if (withModel) {
-        lastModel = { providerID: withModel.model.providerID, modelID: withModel.model.modelID };
+  if (!sessionObj) {
+    try {
+      const sRes = await fetch(`http://127.0.0.1:${port}/api/session/${encodeURIComponent(sessionId)}`, {
+        headers: { Authorization: auth },
+        signal: AbortSignal.timeout(4000),
+      });
+      if (sRes.ok) {
+        const sJson = await sRes.json();
+        sessionObj = sJson?.data || null;
       }
+    } catch {
+      // ignore
     }
-  } catch {
-    // Keep server default if message lookup fails
   }
 
+  let model = sessionObj?.model || null;
+  if (!model) {
+    try {
+      const mRes = await fetch(`http://127.0.0.1:${port}/api/session/${encodeURIComponent(sessionId)}/message?limit=8`, {
+        headers: { Authorization: auth },
+        signal: AbortSignal.timeout(4000),
+      });
+      if (mRes.ok) {
+        const mJson = await mRes.json();
+        const msgs = Array.isArray(mJson?.items) ? mJson.items : Array.isArray(mJson?.data) ? mJson.data : [];
+        const withModel = msgs.find((m) => m?.model?.providerID && (m?.model?.id || m?.model?.modelID));
+        if (withModel) model = withModel.model;
+      }
+    } catch {
+      // ignore
+    }
+  }
+  const modelId = model ? (model.id || model.modelID || "") : "";
+  const modelLabel = model?.providerID && modelId ? `${model.providerID}/${modelId}` : "current-model";
+  return { sessionId, sessionObj, model, modelLabel };
+}
+
+/** Build a compact continuation session when an oversized session triggers 429 on verified clean IPs. */
+async function handoffOverLimitSession(oldSessionId, sessionObj, port, auth) {
   try {
-    const payload = lastModel ? { text: "tiep tuc", model: lastModel } : { text: "tiep tuc" };
+    const headers = { Authorization: auth, "Content-Type": "application/json" };
+    const mRes = await fetch(`http://127.0.0.1:${port}/api/session/${encodeURIComponent(oldSessionId)}/message?limit=18`, {
+      headers: { Authorization: auth },
+      signal: AbortSignal.timeout(5000),
+    });
+    const mJson = mRes.ok ? await mRes.json() : null;
+    const items = Array.isArray(mJson?.items) ? mJson.items : Array.isArray(mJson?.data) ? mJson.data : [];
+
+    const lines = [];
+    let totalChars = 0;
+    for (const item of items.slice().reverse()) {
+      if (!item || (item.type !== "user" && item.type !== "assistant")) continue;
+      if (item.finish === "error" || item.error) continue;
+      let txt = typeof item.text === "string" ? item.text : "";
+      if (!txt && Array.isArray(item.content)) {
+        txt = item.content
+          .filter((p) => p && p.type === "text" && typeof p.text === "string")
+          .map((p) => p.text)
+          .join("\n");
+      }
+      txt = txt.replace(/\s+/g, " ").trim();
+      if (!txt || txt === "tiep tuc") continue;
+      const snippet = `[${item.type === "user" ? "User" : "Assistant"}]: ${txt.slice(0, 650)}`;
+      if (totalChars + snippet.length > 3500) break;
+      lines.push(snippet);
+      totalChars += snippet.length;
+    }
+
+    const rawTitle = String(sessionObj?.title || "Session").replace(/\s*\(Auto-Continue.*\)$/i, "").trim();
+    const newTitle = `${rawTitle} (Auto-Continue)`;
+    const createBody = {
+      title: newTitle,
+      agent: sessionObj?.agent || "build",
+      ...(sessionObj?.model ? { model: sessionObj.model } : {}),
+      ...(sessionObj?.location?.directory ? { location: { directory: sessionObj.location.directory } } : {}),
+    };
+    const cRes = await fetch(`http://127.0.0.1:${port}/api/session`, {
+      method: "POST",
+      headers,
+      body: JSON.stringify(createBody),
+      signal: AbortSignal.timeout(5000),
+    });
+    if (!cRes.ok) {
+      pushLog(`[auto-rotate] session handoff create failed: HTTP ${cRes.status}`);
+      return false;
+    }
+    const cJson = await cRes.json();
+    const newId = cJson?.data?.id || "";
+    if (!newId) return false;
+
+    const digest = lines.length > 0 ? lines.join("\n") : "(Khong co tin nhan cu khong loi; hay tiep tuc tac vu truoc.)";
+    const handoffText = `Phien cu (${oldSessionId}) da vuot nguong token/luot cua gateway mien phi. Tom tat ngu canh gan nhat de lam tiep:\n\n${digest}\n\ntiep tuc`;
+    const pRes = await fetch(`http://127.0.0.1:${port}/api/session/${encodeURIComponent(newId)}/prompt`, {
+      method: "POST",
+      headers,
+      body: JSON.stringify({ text: handoffText }),
+      signal: AbortSignal.timeout(8000),
+    });
+    pushLog(`[auto-rotate] handed off over-limit session ${oldSessionId} -> ${newId} -> HTTP ${pRes.status}`);
+    if (mainWindow && !mainWindow.isDestroyed()) {
+      mainWindow.webContents.send("studio:openSession", { sessionId: newId, title: newTitle });
+    }
+    return true;
+  } catch (err) {
+    pushLog(`[auto-rotate] session handoff error: ${err?.message || err}`);
+    return false;
+  }
+}
+
+async function continueSessionAfterRotate(triggerLine) {
+  const port = Number(settings.port) || 28900;
+  const auth = readServerBasicAuthHeader();
+  if (!auth) return { sessionId: "", ok: false };
+
+  const headers = { Authorization: auth, "Content-Type": "application/json" };
+  const { sessionId, sessionObj, modelLabel } = await resolveTargetSessionAndModel(triggerLine, port, auth);
+  if (!sessionId) return { sessionId: "", ok: false };
+
+  try {
     const pRes = await fetch(`http://127.0.0.1:${port}/api/session/${encodeURIComponent(sessionId)}/prompt`, {
       method: "POST",
       headers,
-      body: JSON.stringify(payload),
+      body: JSON.stringify({ text: "tiep tuc" }),
       signal: AbortSignal.timeout(8000),
     });
-    const modelLabel = lastModel ? `${lastModel.providerID}/${lastModel.modelID}` : "current-model";
     pushLog(`[auto-rotate] auto-continued session ${sessionId} (${modelLabel}) -> HTTP ${pRes.status}`);
+    return { sessionId, sessionObj, ok: pRes.ok };
   } catch (err) {
     pushLog(`[auto-rotate] auto-continue failed: ${err?.message || err}`);
+    return { sessionId, sessionObj, ok: false };
   }
 }
 
 async function handleAutoRotateOnLimit(triggerLine) {
   if (!rateLimitGuard.canTrigger()) return;
   rateLimitGuard.markStart();
+  if (retryRotateTimer) {
+    clearTimeout(retryRotateTimer);
+    retryRotateTimer = null;
+  }
   try {
     const isStartupCheck = String(triggerLine || "").startsWith("[startup]");
     pushLog(`[auto-rotate] limit detected: ${triggerLine}`);
+
+    const port = Number(settings.port) || 28900;
+    const auth = readServerBasicAuthHeader();
+    let incomingSid = String(triggerLine || "").match(/sessionID=(ses_[^\s"']+)/)?.[1] || "";
+    let incomingSessionObj = null;
+    if (!incomingSid && !isStartupCheck && auth) {
+      const resolved = await resolveTargetSessionAndModel(triggerLine, port, auth);
+      incomingSid = resolved.sessionId;
+      incomingSessionObj = resolved.sessionObj;
+    }
+
+    if (incomingSid && !isStartupCheck) {
+      const prevEntry = sessionImmediateLimitMap.get(incomingSid) || { count: 0, lastAttachedAt: 0 };
+      if (prevEntry.lastAttachedAt > 0 && Date.now() - prevEntry.lastAttachedAt < 12000) {
+        prevEntry.count += 1;
+      } else {
+        prevEntry.count = 0;
+      }
+      sessionImmediateLimitMap.set(incomingSid, prevEntry);
+    }
+
     const summary = await performRotationByStrategy();
     const rotated = Boolean(summary && summary !== "no active rotation target");
     if (!rotated) {
-      pushLog(`[auto-rotate] rotation did not find a clean route (${summary}); skipping auto-continue.`);
+      pushLog(`[auto-rotate] rotation did not find a clean route (${summary}); retrying in 10s...`);
+      if (settings.autoRotateOnLimit !== false && !appQuitting) {
+        retryRotateTimer = setTimeout(() => {
+          retryRotateTimer = null;
+          if (!appQuitting && settings.autoRotateOnLimit !== false && rateLimitGuard.canTrigger()) {
+            void handleAutoRotateOnLimit(triggerLine);
+          }
+        }, 10000);
+      }
       return;
     }
     const usingRelay = Boolean(activeRelayUrl);
@@ -531,8 +786,30 @@ async function handleAutoRotateOnLimit(triggerLine) {
       await new Promise((r) => setTimeout(r, 400));
     }
     if (!isStartupCheck) {
-      await continueSessionAfterRotate(triggerLine);
+      const entry = incomingSid ? sessionImmediateLimitMap.get(incomingSid) : null;
+      if (incomingSid && entry && entry.count >= 2 && lastRotationVerifiedClean && auth) {
+        if (!incomingSessionObj) {
+          const resolved = await resolveTargetSessionAndModel(triggerLine, port, auth);
+          incomingSessionObj = resolved.sessionObj;
+        }
+        const handedOff = await handoffOverLimitSession(incomingSid, incomingSessionObj, port, auth);
+        if (handedOff) {
+          sessionImmediateLimitMap.delete(incomingSid);
+        } else {
+          await continueSessionAfterRotate(triggerLine);
+          entry.lastAttachedAt = Date.now();
+        }
+      } else {
+        const contRes = await continueSessionAfterRotate(triggerLine);
+        if (contRes.sessionId && lastRotationVerifiedClean) {
+          const st = sessionImmediateLimitMap.get(contRes.sessionId) || { count: 0, lastAttachedAt: 0 };
+          st.lastAttachedAt = Date.now();
+          sessionImmediateLimitMap.set(contRes.sessionId, st);
+        }
+      }
     }
+    lastRotationCompletedAt = Date.now();
+    setTimeout(() => void prewarmStandbyProxy(), 1200);
     const ipRes = await refreshAndBroadcastIp();
     if (ipRes.ok) pushLog(`[auto-rotate] current IP: ${ipRes.ip}`);
     if (mainWindow && !mainWindow.isDestroyed()) {
@@ -1097,6 +1374,7 @@ app.whenReady().then(async () => {
   await serverBootPromise;
   if (!settings.proxyXoayKey) {
     publicProxyPool.startBackgroundHarvester(4);
+    setTimeout(() => void prewarmStandbyProxy(), 3500);
   }
   if (!process.env.OPENCODE_SKIP_AUTO_UPDATE) {
     void checkGitAutoUpdate(app.getAppPath(), (line) => pushLog(line))
@@ -1127,6 +1405,14 @@ app.on("before-quit", () => {
   if (tokenStatsTimer) {
     clearInterval(tokenStatsTimer);
     tokenStatsTimer = null;
+  }
+  if (retryRotateTimer) {
+    clearTimeout(retryRotateTimer);
+    retryRotateTimer = null;
+  }
+  standbyProxy = null;
+  if (activeUrnetworkJwt && activeUrnetworkClientId) {
+    void urnetwork.releaseClient(activeUrnetworkJwt, activeUrnetworkClientId);
   }
   localRelay.stop();
   void torTunnel.stop();

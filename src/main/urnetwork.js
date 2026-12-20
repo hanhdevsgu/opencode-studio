@@ -235,6 +235,25 @@ class UrnetworkManager {
     this.lastLocationName = "";
     this._cachedLocations = null;
     this._locationsFetchedAt = 0;
+    this.burnedLocations = new Map();
+  }
+
+  isLocationBurned(locationKey) {
+    const key = String(locationKey || "").trim();
+    if (!key) return false;
+    const exp = this.burnedLocations.get(key);
+    if (!exp) return false;
+    if (Date.now() >= exp) {
+      this.burnedLocations.delete(key);
+      return false;
+    }
+    return true;
+  }
+
+  markLocationBurned(locationKey, ttlMs = 8 * 60 * 1000) {
+    const key = String(locationKey || "").trim();
+    if (!key) return;
+    this.burnedLocations.set(key, Date.now() + ttlMs);
   }
 
   readState() {
@@ -378,15 +397,41 @@ class UrnetworkManager {
   async pickAvailableAccount(excludeJwts = new Set()) {
     const state = this.readState();
     const now = Date.now();
+    const excluded = excludeJwts instanceof Set ? excludeJwts : new Set(excludeJwts || []);
     const ready = state.accounts.find(
-      (a) => !excludeJwts.has(a.by_jwt) && (!a.cooldownUntil || Number(a.cooldownUntil) <= now)
+      (a) => !excluded.has(a.by_jwt) && (!a.cooldownUntil || Number(a.cooldownUntil) <= now)
     );
     if (ready) return ready;
 
-    try {
-      return await this.createGuestAccount();
-    } catch {
-      return state.accounts.find((a) => !excludeJwts.has(a.by_jwt)) || state.accounts[0] || null;
+    if (state.accounts.length < 10) {
+      try {
+        return await this.createGuestAccount();
+      } catch {
+        // Fall through to least-excluded existing account
+      }
+    }
+    return state.accounts.find((a) => !excluded.has(a.by_jwt)) || state.accounts[0] || null;
+  }
+
+  async ensureAccountPool(minAccounts = 3) {
+    const state = this.readState();
+    let count = state.accounts.length;
+    while (count < minAccounts && count < 10) {
+      try {
+        await this.createGuestAccount();
+        count += 1;
+      } catch {
+        break;
+      }
+    }
+  }
+
+  async releaseClient(jwt, clientId) {
+    if (!jwt || !clientId) return;
+    await this.removeClient(jwt, clientId);
+    if (this.activeJwt === jwt && this.activeClientId === clientId) {
+      this.activeClientId = "";
+      this.activeProxyUrl = "";
     }
   }
 
@@ -445,17 +490,38 @@ class UrnetworkManager {
     }
   }
 
-  async rotate({ maxAttempts = 15, cliPath = "", skipBestAvailable = false } = {}) {
+  async rotate({
+    maxAttempts = 12,
+    cliPath = "",
+    skipBestAvailable = false,
+    verifyCliQuota = false,
+    excludeAccounts = [],
+    excludeLocationIds = [],
+    commitActive = true,
+  } = {}) {
     try {
-      const exhaustedJwts = new Set();
-      let account = await this.pickAvailableAccount(exhaustedJwts);
+      const excludedSet = new Set(excludeAccounts || []);
+      const excludeLocSet = new Set(excludeLocationIds || []);
+      let account = await this.pickAvailableAccount(excludedSet);
       if (!account || !account.by_jwt) {
         return { ok: false, reason: "no URnetwork account available" };
       }
       let jwt = account.by_jwt;
 
       const locations = await this.getLocations(jwt);
-      const candidates = selectUrnetworkLocations(locations, this.lastLocationId);
+      let candidates = selectUrnetworkLocations(locations, this.lastLocationId).filter(
+        (loc) => !excludeLocSet.has(loc.location_id) && !this.isLocationBurned(loc.location_id)
+      );
+      if (candidates.length === 0) {
+        // Clear oldest half of burned locations so rotation stays infinite.
+        const entries = [...this.burnedLocations.entries()];
+        for (let idx = 0; idx < Math.ceil(entries.length / 2); idx += 1) {
+          this.burnedLocations.delete(entries[idx][0]);
+        }
+        candidates = selectUrnetworkLocations(locations, this.lastLocationId).filter(
+          (loc) => !excludeLocSet.has(loc.location_id)
+        );
+      }
       if (candidates.length === 0) {
         return { ok: false, reason: "no URnetwork locations available" };
       }
@@ -463,15 +529,17 @@ class UrnetworkManager {
       let lastReason = "no clean node found";
       let tried = 0;
 
-      // Try best_available once unless explicitly skipped so subsequent retries diversify countries.
-      const plan = skipBestAvailable
-        ? candidates
-        : [{ location_id: "", name: "best-available", bestAvailable: true }, ...candidates];
+      const includeBest = !skipBestAvailable && !this.isLocationBurned("best-available") && !excludeLocSet.has("best-available");
+      const plan = includeBest
+        ? [{ location_id: "", name: "best-available", bestAvailable: true }, ...candidates]
+        : candidates;
 
       for (const loc of plan) {
         if (tried >= maxAttempts) break;
         tried += 1;
 
+        const locKey = loc.bestAvailable ? "best-available" : loc.location_id;
+        const locName = loc.name || loc.country_code || "residential";
         await this.cleanupAllProxies(jwt);
 
         const locationConfig = loc.bestAvailable
@@ -492,7 +560,7 @@ class UrnetworkManager {
               },
             },
           },
-          timeoutMs: 10000,
+          timeoutMs: 8000,
         });
 
         const errMsg = authRes.json?.error?.message;
@@ -500,9 +568,9 @@ class UrnetworkManager {
           lastReason = errMsg || `HTTP ${authRes.status}`;
           if (authRes.json?.error?.client_limit_exceeded) {
             this.markAccountCooldown(jwt, 62000);
-            exhaustedJwts.add(jwt);
-            const nextAcc = await this.pickAvailableAccount(exhaustedJwts);
-            if (nextAcc && !exhaustedJwts.has(nextAcc.by_jwt) && (!nextAcc.cooldownUntil || nextAcc.cooldownUntil <= Date.now())) {
+            excludedSet.add(jwt);
+            const nextAcc = await this.pickAvailableAccount(excludedSet);
+            if (nextAcc && !excludedSet.has(nextAcc.by_jwt) && (!nextAcc.cooldownUntil || nextAcc.cooldownUntil <= Date.now())) {
               jwt = nextAcc.by_jwt;
               continue;
             }
@@ -519,29 +587,47 @@ class UrnetworkManager {
           continue;
         }
 
-        const probe = await probeHttpProxyForOpenCode(proxyUrl, 4500);
+        const probe = await probeHttpProxyForOpenCode(proxyUrl, 3800);
         if (!probe.ok) {
-          lastReason = `${loc.name || loc.country_code} ${probe.reason}`;
-          this.onLog(`[urnetwork] skipping ${loc.name || loc.country_code}: ${probe.reason}`);
+          lastReason = `${locName} ${probe.reason}`;
+          this.markLocationBurned(locKey, 5 * 60 * 1000);
+          this.onLog(`[urnetwork] skipping ${locName}: ${probe.reason}`);
           await this.removeClient(jwt, clientId);
           continue;
+        }
+
+        if (verifyCliQuota && cliPath) {
+          const cliRes = await probeOpencodeCliQuota(proxyUrl, cliPath, 10000);
+          if (!cliRes.ok) {
+            lastReason = `${locName} cli:${cliRes.reason}`;
+            this.markLocationBurned(locKey, 8 * 60 * 1000);
+            const maskedUrl = proxyUrl.replace(/\/\/[^@]+@/, "//***:***@");
+            this.onLog(`[gate] rejected urnetwork (${locName}) -> ${maskedUrl} (cli:${cliRes.reason})`);
+            await this.removeClient(jwt, clientId);
+            continue;
+          }
         }
 
         if (this.readState().accounts.length < 10) {
           void this.createGuestAccountViaProxy(proxyUrl);
         }
 
-        this.activeJwt = jwt;
-        this.activeClientId = clientId;
-        this.activeProxyUrl = proxyUrl;
-        this.lastLocationId = loc.location_id;
-        this.lastLocationName = loc.name || loc.country_code || "residential";
-        this.onLog(`[urnetwork] connected via ${this.lastLocationName}`);
+        if (commitActive) {
+          this.activeJwt = jwt;
+          this.activeClientId = clientId;
+          this.activeProxyUrl = proxyUrl;
+          this.lastLocationId = loc.location_id;
+          this.lastLocationName = locName;
+        }
+        this.onLog(`[urnetwork] connected via ${locName}`);
         return {
           ok: true,
           httpUrl: proxyUrl,
-          location: this.lastLocationName,
+          location: locName,
+          locationId: locKey,
           clientId,
+          jwt,
+          cliVerified: Boolean(verifyCliQuota && cliPath),
         };
       }
 
@@ -568,6 +654,48 @@ class LocalProxyRelay {
     this.port = 0;
     this.upstream = null;
     this.activeSockets = new Set();
+    this.allowDirect = true;
+    this.rotating = false;
+    this.pendingWaiters = [];
+  }
+
+  setAllowDirect(allowed) {
+    this.allowDirect = Boolean(allowed);
+  }
+
+  setRotating(flag) {
+    this.rotating = Boolean(flag);
+    if (!this.rotating) {
+      this.flushPendingWaiters();
+    }
+  }
+
+  flushPendingWaiters() {
+    const waiters = this.pendingWaiters.splice(0, this.pendingWaiters.length);
+    for (const wake of waiters) {
+      try {
+        wake();
+      } catch {
+        // Ignore waiter callback errors
+      }
+    }
+  }
+
+  waitForRotation(timeoutMs = 25000) {
+    if (!this.rotating) return Promise.resolve();
+    return new Promise((resolve) => {
+      let done = false;
+      const finish = () => {
+        if (done) return;
+        done = true;
+        clearTimeout(timer);
+        const idx = this.pendingWaiters.indexOf(finish);
+        if (idx >= 0) this.pendingWaiters.splice(idx, 1);
+        resolve();
+      };
+      const timer = setTimeout(finish, timeoutMs);
+      this.pendingWaiters.push(finish);
+    });
   }
 
   trackSocket(sock) {
@@ -641,6 +769,8 @@ class LocalProxyRelay {
         password,
         auth,
       };
+      this.rotating = false;
+      this.flushPendingWaiters();
     } catch {
       this.upstream = null;
     }
@@ -671,6 +801,11 @@ class LocalProxyRelay {
         } catch {
           if (!res.headersSent && !res.destroyed) res.writeHead(400);
           if (!res.destroyed && !res.writableEnded) res.end("Bad URL");
+          return;
+        }
+        if (!this.allowDirect && this.isOpenCodeTarget(target.hostname)) {
+          if (!res.headersSent && !res.destroyed) res.writeHead(503);
+          if (!res.destroyed && !res.writableEnded) res.end("No Clean Proxy");
           return;
         }
         const headers = { ...req.headers };
@@ -710,7 +845,7 @@ class LocalProxyRelay {
 
     this.server.on("clientError", (_err, socket) => this.destroySocket(socket));
 
-    this.server.on("connect", (req, clientSocket, head) => {
+    this.server.on("connect", async (req, clientSocket, head) => {
       const target = String(req.url || "");
       let peerSocket = null;
       let clientAborted = false;
@@ -726,6 +861,23 @@ class LocalProxyRelay {
         clientAborted = true;
         this.destroySocket(peerSocket);
       });
+      if (!this.upstream && this.rotating && this.isOpenCodeTarget(target)) {
+        await this.waitForRotation(25000);
+        if (!this.server || clientAborted || clientSocket.destroyed) {
+          this.destroySocket(clientSocket);
+          return;
+        }
+      }
+
+      if (!this.upstream && !this.allowDirect && this.isOpenCodeTarget(target)) {
+        this.onLog(`[relay] blocked ${target} -> DIRECT (no clean proxy)`);
+        if (!clientSocket.destroyed) {
+          clientSocket.write("HTTP/1.1 503 No Clean Proxy\r\n\r\n");
+        }
+        this.destroySocket(clientSocket);
+        return;
+      }
+
       this.trackSocket(clientSocket);
       this.onLog(`[relay] CONNECT ${target} -> ${this.upstream ? `${this.upstream.protocol}://${this.upstream.host}:${this.upstream.port}` : "DIRECT"}`);
 
@@ -993,6 +1145,8 @@ class LocalProxyRelay {
   }
 
   stop() {
+    this.rotating = false;
+    this.flushPendingWaiters();
     this.dropActiveTunnels();
     if (this.server) {
       try {

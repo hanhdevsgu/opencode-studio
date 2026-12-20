@@ -32,5 +32,6 @@ contextBridge.exposeInMainWorld("studioApi", {
   onStreamReady: (cb) => ipcRenderer.on("studio:streamReady", (_ev, data) => cb(data)),
   onVideoProgress: (cb) => ipcRenderer.on("studio:videoProgress", (_ev, msg) => cb(msg)),
   onAutoRotated: (cb) => ipcRenderer.on("studio:autoRotated", (_ev, data) => cb(data)),
+  onOpenSession: (cb) => ipcRenderer.on("studio:openSession", (_ev, data) => cb(data)),
   onLog: (cb) => ipcRenderer.on("studio:log", (_ev, line) => cb(line)),
 });

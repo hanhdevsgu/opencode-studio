@@ -328,3 +328,77 @@ test("renderer dom-ready webview.executeJavaScript returns a clonable primitive 
   assert.equal(secondRun, true);
   assert.equal(typeof ctx.window.__studioSelectRegisteredProject, "function");
 });
+
+test("LocalProxyRelay blocks opencode.ai DIRECT leaks and holds CONNECT during rotation until clean upstream attaches", async () => {
+  const net = require("node:net");
+  const http = require("node:http");
+  const logs = [];
+  const relay = new LocalProxyRelay((line) => logs.push(line));
+  relay.setAllowDirect(false);
+
+  const upstreamRequests = [];
+  const upstreamProxy = http.createServer();
+  upstreamProxy.on("connect", (req, clientSock) => {
+    upstreamRequests.push(req.url);
+    clientSock.write("HTTP/1.1 200 Connection Established\r\n\r\n");
+    clientSock.write("PROXY_OK");
+    clientSock.end();
+  });
+  await new Promise((resolve) => upstreamProxy.listen(0, "127.0.0.1", resolve));
+  const upPort = upstreamProxy.address().port;
+
+  try {
+    const relayUrl = await relay.start(0);
+    const relayPort = Number(new URL(relayUrl).port);
+
+    // 1. With allowDirect=false and no upstream, opencode.ai CONNECT must return 503 instead of DIRECT.
+    const blockedRes = await new Promise((resolve, reject) => {
+      const sock = net.connect(relayPort, "127.0.0.1", () => {
+        sock.write("CONNECT opencode.ai:443 HTTP/1.1\r\nHost: opencode.ai:443\r\n\r\n");
+      });
+      let out = "";
+      sock.on("data", (d) => { out += d.toString("utf8"); });
+      sock.on("close", () => resolve(out));
+      sock.on("error", reject);
+    });
+    assert.match(blockedRes, /^HTTP\/1\.1 503 No Clean Proxy/);
+
+    // 2. While setRotating(true), incoming CONNECT opencode.ai:443 queues and forwards once upstream attaches.
+    relay.setRotating(true);
+    const heldPromise = new Promise((resolve, reject) => {
+      const sock = net.connect(relayPort, "127.0.0.1", () => {
+        sock.write("CONNECT opencode.ai:443 HTTP/1.1\r\nHost: opencode.ai:443\r\n\r\n");
+      });
+      let out = "";
+      sock.on("data", (d) => { out += d.toString("utf8"); });
+      sock.on("close", () => resolve(out));
+      sock.on("error", reject);
+    });
+    setTimeout(() => relay.setUpstream(`http://127.0.0.1:${upPort}`), 120);
+    const heldRes = await heldPromise;
+    assert.match(heldRes, /^HTTP\/1\.1 200 Connection Established/);
+    assert.ok(heldRes.includes("PROXY_OK"));
+    assert.deepEqual(upstreamRequests, ["opencode.ai:443"]);
+  } finally {
+    relay.stop();
+    await new Promise((resolve) => upstreamProxy.close(resolve));
+  }
+});
+
+test("UrnetworkManager tracks and expires burned location cooldowns cleanly", () => {
+  const os = require("node:os");
+  const path = require("node:path");
+  const fs = require("node:fs");
+  const { UrnetworkManager } = require("../src/main/urnetwork");
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "ur-burn-"));
+  try {
+    const ur = new UrnetworkManager({ profileRoot: tmp, onLog: () => {} });
+    assert.equal(ur.isLocationBurned("loc-us"), false);
+    ur.markLocationBurned("loc-us", 5000);
+    assert.equal(ur.isLocationBurned("loc-us"), true);
+    ur.burnedLocations.set("loc-expired", Date.now() - 10);
+    assert.equal(ur.isLocationBurned("loc-expired"), false);
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
