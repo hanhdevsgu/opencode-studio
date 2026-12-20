@@ -381,9 +381,44 @@ webview.addEventListener("dom-ready", () => {
     .executeJavaScript(`
       if (!window.__studioClickBound) {
         window.__studioClickBound = true;
+        const isInteractiveOrChatTarget = (rawTarget) => {
+          const el0 = rawTarget && rawTarget.nodeType === 3 ? rawTarget.parentElement : rawTarget;
+          if (!el0 || typeof el0.closest !== "function") return true;
+          const blockedSelector = [
+            "button", "a", "input", "textarea", "select", "option",
+            "details", "summary", "label", "form", "dialog",
+            "pre", "code", "p", "h1", "h2", "h3", "h4", "h5", "h6", "li", "blockquote", "td", "th", "svg", "path",
+            "[contenteditable]",
+            "[role='button']", "[role='link']", "[role='menuitem']", "[role='option']", "[role='tab']",
+            "[role='switch']", "[role='checkbox']", "[role='radio']", "[role='combobox']",
+            "[role='textbox']", "[role='listitem']", "[role='treeitem']", "[role='dialog']",
+            "[tabindex]:not([tabindex='-1'])",
+            "[aria-expanded]", "[aria-pressed]", "[aria-selected]", "[aria-checked]", "[aria-haspopup]", "[aria-controls]",
+            "[data-state]", "[data-action]", "[data-interactive]", "[onclick]",
+            "[data-component*='tool']", "[data-component*='prompt']", "[data-component*='composer']",
+            "[data-component*='collapsible']", "[data-component*='accordion']", "[data-component*='session']",
+            "[data-slot*='trigger']", "[data-slot*='collapsible']", "[data-slot*='accordion']",
+            "[data-slot*='prompt']", "[data-slot*='composer']", "[data-slot*='input']", "[data-slot*='button']"
+          ].join(", ");
+          if (el0.closest(blockedSelector)) return true;
+          if (el0.children && el0.children.length === 0 && (el0.textContent || "").trim().length > 0) {
+            return true;
+          }
+          for (let el = el0, depth = 0; el && el !== document.body && el !== document.documentElement; el = el.parentElement, depth += 1) {
+            const cur = window.getComputedStyle ? window.getComputedStyle(el).cursor : "";
+            if (cur && cur !== "auto" && cur !== "default") return true;
+            if (depth <= 6 && typeof el.querySelector === "function") {
+              if (el.querySelector("textarea, input:not([type='hidden']), [contenteditable='true'], [contenteditable='']")) {
+                const rect = el.getBoundingClientRect ? el.getBoundingClientRect() : null;
+                if (rect && rect.height > 0 && rect.height <= 360) return true;
+              }
+            }
+          }
+          return false;
+        };
         document.addEventListener("click", (ev) => {
-          if (ev.button !== 0) return;
-          if (ev.target && ev.target.closest && ev.target.closest("button, a, input, textarea, select, [role='button'], [role='menuitem'], [role='option'], [contenteditable], summary, label")) return;
+          if (ev.button !== 0 || ev.ctrlKey || ev.metaKey || ev.shiftKey || ev.altKey) return;
+          if (isInteractiveOrChatTarget(ev.target)) return;
           const sel = window.getSelection && window.getSelection().toString();
           if (sel && sel.length > 0) return;
           console.debug("__STUDIO_TOGGLE_MEDIA__");
