@@ -1034,7 +1034,7 @@ ipcMain.handle("studio:restartServer", async () =>
 ipcMain.on("studio:saveVideoTimeSync", (ev, videoTime) => {
   const t = Math.max(0, Math.floor(Number(videoTime) || 0));
   if (t > 0) {
-    settings = writeStudioSettings({ ...settings, videoTime: t });
+    settings = writeStudioSettings({ ...readStudioSettings(), ...settings, proxiesRaw: readStudioSettings().proxiesRaw ?? settings.proxiesRaw, videoTime: t });
   }
   ev.returnValue = true;
 });

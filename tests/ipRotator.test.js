@@ -21,6 +21,7 @@ test("parseProxyList validates, normalizes, deduplicates, and separates invalid 
     "127.0.0.1:8080",
     "http://127.0.0.1:8080",
     "socks5://user:secret@10.0.0.2:1080",
+    "160.22.172.238:30910:anhsoi:anhsoi",
     "ftp://10.0.0.3:21",
     "not-a-proxy",
     "http://10.0.0.4:99999",
@@ -30,6 +31,7 @@ test("parseProxyList validates, normalizes, deduplicates, and separates invalid 
   assert.deepEqual(valid, [
     "http://127.0.0.1:8080",
     "socks5://user:secret@10.0.0.2:1080",
+    "http://anhsoi:anhsoi@160.22.172.238:30910",
   ]);
   assert.deepEqual(invalid, [
     "ftp://10.0.0.3:21",

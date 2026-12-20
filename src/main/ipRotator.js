@@ -22,7 +22,16 @@ function parseProxyList(rawText) {
   const seen = new Set();
 
   for (const entry of lines) {
-    const candidate = /^[a-z0-9+.-]+:\/\//i.test(entry) ? entry : `http://${entry}`;
+    let candidate = entry;
+    if (!/^[a-z0-9+.-]+:\/\//i.test(entry)) {
+      const hostPortUserPass = entry.match(/^([^:\s@]+):(\d{1,5}):([^:\s@]+):(.+)$/);
+      if (hostPortUserPass) {
+        const [, h, p, u, pw] = hostPortUserPass;
+        candidate = `http://${encodeURIComponent(u)}:${encodeURIComponent(pw)}@${h}:${p}`;
+      } else {
+        candidate = `http://${entry}`;
+      }
+    }
     try {
       const parsed = new URL(candidate);
       if (!SUPPORTED_PROTOCOLS.has(parsed.protocol) || !parsed.hostname || !parsed.port) {
