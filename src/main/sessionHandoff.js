@@ -193,30 +193,67 @@ function isSessionLikelyCapped(dbPath, sessionId) {
       .prepare("SELECT tokens_input FROM session_v2 WHERE id = ?")
       .get(sessionId);
     const tokensInput = Number(sessionRow?.tokens_input) || 0;
-    const msgRows = db
-      .prepare("SELECT type, data FROM session_message WHERE session_id = ? ORDER BY time_created DESC LIMIT 24")
-      .all(sessionId);
-    let tailQuotaErrors = 0;
-    for (const row of msgRows) {
-      if (row.type !== "assistant") continue;
-      let parsed;
-      try {
-        parsed = JSON.parse(row.data || "{}");
-      } catch {
-        continue;
-      }
-      const errBlob = parsed?.error ? JSON.stringify(parsed.error) : "";
-      if (/free-limit|QuotaExceeded|FreeUsageLimit|Free usage limit|used today's free messages/i.test(errBlob)) {
-        tailQuotaErrors += 1;
-        continue;
-      }
-      if (!parsed?.error && parsed?.finish !== "error" && parsed?.outcome !== "failed") {
-        break;
-      }
-    }
+    const { tailQuotaErrors } = readAssistantTailState(db, sessionId);
     return tailQuotaErrors >= 2 && (tokensInput >= 20000 || tailQuotaErrors >= 3);
   } catch {
     return false;
+  } finally {
+    if (db) {
+      try {
+        db.close();
+      } catch {
+        // Ignore close errors.
+      }
+    }
+  }
+}
+
+function readAssistantTailState(db, sessionId) {
+  const msgRows = db
+    .prepare("SELECT id, type, data FROM session_message WHERE session_id = ? ORDER BY time_created DESC LIMIT 24")
+    .all(sessionId);
+  let latestNonErrorAssistantId = "";
+  let tailQuotaErrors = 0;
+  let lastAssistantWasError = false;
+  let seenAssistant = false;
+  for (const row of msgRows) {
+    if (row.type !== "assistant") continue;
+    let parsed;
+    try {
+      parsed = JSON.parse(row.data || "{}");
+    } catch {
+      continue;
+    }
+    const isErr = Boolean(parsed?.error || parsed?.finish === "error" || parsed?.outcome === "failed");
+    if (!seenAssistant) {
+      seenAssistant = true;
+      lastAssistantWasError = isErr;
+    }
+    if (!isErr) {
+      latestNonErrorAssistantId = String(row.id || "");
+      break;
+    }
+    const errBlob = parsed?.error ? JSON.stringify(parsed.error) : "";
+    if (/free-limit|QuotaExceeded|FreeUsageLimit|Free usage limit|used today's free messages/i.test(errBlob)) {
+      tailQuotaErrors += 1;
+    }
+  }
+  return { latestNonErrorAssistantId, tailQuotaErrors, lastAssistantWasError };
+}
+
+/**
+ * Inspect recent assistant messages in SQLite to track whether the session made clean progress
+ * since the last quota error, without ever forcing a session switch.
+ */
+function getSessionProgressState(dbPath, sessionId) {
+  const empty = { latestNonErrorAssistantId: "", tailQuotaErrors: 0, lastAssistantWasError: false };
+  if (!dbPath || !sessionId || !fs.existsSync(dbPath)) return empty;
+  let db;
+  try {
+    db = new DatabaseSync(dbPath, { readOnly: true });
+    return readAssistantTailState(db, sessionId);
+  } catch {
+    return empty;
   } finally {
     if (db) {
       try {
@@ -233,5 +270,6 @@ module.exports = {
   saveHandoffAliases,
   extractSessionHandoffContext,
   isSessionLikelyCapped,
+  getSessionProgressState,
   isMeaningfulUserText,
 };

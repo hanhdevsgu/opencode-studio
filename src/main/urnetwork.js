@@ -149,6 +149,7 @@ async function probeOpencodeCliQuota(proxyUrl, cliPath, timeoutMs = 12000) {
           XDG_CONFIG_HOME: tmpDir,
           XDG_STATE_HOME: tmpDir,
           XDG_CACHE_HOME: tmpDir,
+          OPENCODE_DISABLE_MODELS_FETCH: "1",
           OPENCODE_DISABLE_PROJECT_CONFIG: "1",
           OPENCODE_DISABLE_AUTOUPDATE: "1",
           OPENCODE_DISABLE_CLAUDE_CODE: "1",
@@ -746,7 +747,7 @@ class LocalProxyRelay {
   }
 
   setUpstream(proxyUrl) {
-    if (this.upstream) {
+    if (this.upstream || this.activeSockets.size > 0) {
       this.dropActiveTunnels();
     }
     if (!proxyUrl) {

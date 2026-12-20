@@ -14,6 +14,17 @@ const { buildUrnetworkProxyUrl, selectUrnetworkLocations, LocalProxyRelay } = re
 const { PsiphonManager, DEFAULT_REGIONS } = require("../src/main/psiphonTunnel");
 const { verifyProxyForOpenCode } = require("../src/main/publicProxyPool");
 const { checkGitAutoUpdate } = require("../src/main/gitAutoUpdate");
+const {
+  LIMIT_ERROR,
+  AUTO_RESUME_TEXT,
+  isProbeSession,
+  drainSseBlocks,
+  parseSseEventBlock,
+  extractLimitFromSseEvent,
+  findTrailingBarrenResumeId,
+  blockingActiveSessions,
+  SessionRecoveryCoordinator,
+} = require("../src/main/sessionRecovery");
 
 test("parseProxyList validates, normalizes, deduplicates, and separates invalid entries", () => {
   const input = [
@@ -629,4 +640,257 @@ test("buildServerAuthUrl preserves ?session= deep-link and renderer builds Rune 
   assert.equal(u.searchParams.get("session"), "ses_next99");
   assert.equal(u.searchParams.get("auth_token"), "abc");
   assert.equal(u.hash, "#token=xyz");
+});
+
+test("single-session mode tracks assistant progress cleanly without auto-switching sessions", () => {
+  const os = require("node:os");
+  const path = require("node:path");
+  const fs = require("node:fs");
+  const { DatabaseSync } = require("node:sqlite");
+  const { getSessionProgressState } = require("../src/main/sessionHandoff");
+  const { LocalProxyRelay } = require("../src/main/urnetwork");
+
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "single-ses-"));
+  try {
+    const dbPath = path.join(tmp, "opencode.db");
+    const db = new DatabaseSync(dbPath);
+    db.exec(`
+      CREATE TABLE session_v2 (id TEXT PRIMARY KEY, tokens_input INTEGER DEFAULT 0);
+      CREATE TABLE session_message (id TEXT PRIMARY KEY, session_id TEXT, type TEXT, time_created INTEGER, data TEXT);
+    `);
+    db.prepare("INSERT INTO session_v2 VALUES (?, ?)").run("ses_one", 95000);
+    db.prepare("INSERT INTO session_message VALUES (?, ?, ?, ?, ?)").run(
+      "msg_ok_1", "ses_one", "assistant", 1000, JSON.stringify({ finish: "tool-calls" })
+    );
+    db.prepare("INSERT INTO session_message VALUES (?, ?, ?, ?, ?)").run(
+      "msg_err_1", "ses_one", "assistant", 2000, JSON.stringify({ finish: "error", error: { type: "provider.free-limit" } })
+    );
+    db.prepare("INSERT INTO session_message VALUES (?, ?, ?, ?, ?)").run(
+      "msg_err_2", "ses_one", "assistant", 3000, JSON.stringify({ finish: "error", error: { message: "Free usage limit reached" } })
+    );
+
+    const st1 = getSessionProgressState(dbPath, "ses_one");
+    assert.equal(st1.latestNonErrorAssistantId, "msg_ok_1");
+    assert.equal(st1.tailQuotaErrors, 2);
+    assert.equal(st1.lastAssistantWasError, true);
+
+    db.prepare("INSERT INTO session_message VALUES (?, ?, ?, ?, ?)").run(
+      "msg_ok_2", "ses_one", "assistant", 4000, JSON.stringify({ finish: "stop" })
+    );
+    const st2 = getSessionProgressState(dbPath, "ses_one");
+    assert.equal(st2.latestNonErrorAssistantId, "msg_ok_2");
+    assert.equal(st2.tailQuotaErrors, 0);
+    assert.equal(st2.lastAssistantWasError, false);
+    db.close();
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+
+  const mainSrc = fs.readFileSync(path.join(__dirname, "..", "src", "main", "main.js"), "utf8");
+  assert.equal(mainSrc.includes("handoffOverLimitSession"), false, "main.js must not auto-handoff/switch sessions");
+  assert.equal(mainSrc.includes("archiveRetiredSessionBestEffort"), false, "main.js must not archive active user sessions");
+  assert.ok(mainSrc.includes("MAX_IMMEDIATE_CLEAN_IP_RETRIES"), "main.js should guard against infinite clean-IP loops");
+
+  const urSrc = fs.readFileSync(path.join(__dirname, "..", "src", "main", "urnetwork.js"), "utf8");
+  assert.ok(urSrc.includes('OPENCODE_DISABLE_MODELS_FETCH: "1"'), "probeOpencodeCliQuota should skip 13.8MB models fetch");
+
+  const relay = new LocalProxyRelay(() => {});
+  let dropped = false;
+  relay.activeSockets.add({
+    destroyed: false,
+    destroy() {
+      dropped = true;
+    },
+  });
+  relay.setUpstream("http://127.0.0.1:8080");
+  assert.equal(dropped, true, "setUpstream must drop active direct sockets when switching to a proxy");
+});
+
+test("sessionRecovery drainSseBlocks handles split multibyte UTF-8 across chunks", () => {
+  const full = Buffer.from('data: {"text":"ti\u1ebfp t\u1ee5c \u00f1"}\n\n', "utf8");
+  const split = full.indexOf(0xc3) + 1; // split inside 2-byte UTF-8 sequence
+  const r1 = drainSseBlocks(full.subarray(0, split));
+  assert.equal(r1.blocks.length, 0);
+  const combined = Buffer.concat([r1.remainder, full.subarray(split)]);
+  const r2 = drainSseBlocks(combined);
+  assert.equal(r2.blocks.length, 1);
+  assert.equal(r2.remainder.length, 0);
+  const parsed = parseSseEventBlock(r2.blocks[0]);
+  assert.equal(parsed.text, "ti\u1ebfp t\u1ee5c \u00f1");
+});
+
+test("sessionRecovery extractLimitFromSseEvent matches free-limit events and respects freshness/resumedAt", () => {
+  const resumedAt = new Map([["ses_a", 50_000]]);
+  const now = 60_000;
+  const stale = extractLimitFromSseEvent(
+    {
+      type: "session.step.failed",
+      created: 45_000,
+      data: { sessionID: "ses_a", error: { type: LIMIT_ERROR } },
+    },
+    { now, resumedAt }
+  );
+  assert.equal(stale, null, "events created before resumedAt should be suppressed");
+
+  const valid = extractLimitFromSseEvent(
+    {
+      type: "session.execution.failed",
+      created: 55_000,
+      data: { sessionID: "ses_a", error: { type: LIMIT_ERROR, message: "Free usage limit reached." } },
+    },
+    { now, resumedAt }
+  );
+  assert.equal(valid.kind, "failed");
+  assert.equal(valid.sessionID, "ses_a");
+
+  const retryEv = extractLimitFromSseEvent(
+    {
+      type: "session.retry.scheduled",
+      created: 58_000,
+      data: { sessionID: "ses_b", error: { type: LIMIT_ERROR } },
+    },
+    { now, resumedAt }
+  );
+  assert.equal(retryEv.kind, "retry");
+  assert.equal(retryEv.sessionID, "ses_b");
+
+  assert.equal(isProbeSession("ses_probe_12345"), true);
+  assert.equal(isProbeSession("ses_real", "IP probe"), true);
+  assert.equal(isProbeSession("ses_real", "Minecraft"), false);
+});
+
+test("sessionRecovery findTrailingBarrenResumeId strips trailing barren resumes and keeps real work", () => {
+  const msgs = [
+    { id: "msg_1", type: "user", text: "Fix bug" },
+    { id: "msg_2", type: "assistant", tokens: { output: 42 }, finish: "tool-calls" },
+    { id: "msg_3", type: "assistant", finish: "error", error: { type: LIMIT_ERROR }, tokens: { output: 0 } },
+    { id: "msg_4", type: "idle", outcome: "failed", error: { type: LIMIT_ERROR } },
+    { id: "msg_5", type: "synthetic", text: AUTO_RESUME_TEXT, metadata: { autoResume: true } },
+    { id: "msg_6", type: "assistant", finish: "error", error: { type: LIMIT_ERROR }, tokens: { output: 0 } },
+    { id: "msg_7", type: "user", text: "tiep tuc" },
+    { id: "msg_8", type: "assistant", finish: "error", error: { type: LIMIT_ERROR }, tokens: { output: 0 } },
+    { id: "msg_9", type: "idle", outcome: "failed", error: { type: LIMIT_ERROR } },
+  ];
+  assert.equal(findTrailingBarrenResumeId(msgs), "msg_5");
+  assert.equal(findTrailingBarrenResumeId([...msgs].reverse()), "msg_5");
+
+  const withRealOutputAfterResume = [
+    ...msgs,
+    { id: "msg_10", type: "assistant", finish: "stop", tokens: { output: 120 }, content: [{ type: "text", text: "Done!" }] },
+  ];
+  assert.equal(findTrailingBarrenResumeId(withRealOutputAfterResume), null);
+});
+
+test("sessionRecovery blockingActiveSessions excludes probes, pending, and retry sessions", () => {
+  const blocking = blockingActiveSessions(
+    ["ses_probe_1", "ses_pending", "ses_retrying", "ses_other_active"],
+    new Set(["ses_pending"]),
+    new Set(["ses_retrying"])
+  );
+  assert.deepEqual(blocking, ["ses_other_active"]);
+});
+
+test("SessionRecoveryCoordinator watches SSE, cleans trailing retries, and resumes via /synthetic", async () => {
+  const http = require("node:http");
+  const calls = [];
+  let sseRes = null;
+
+  const srv = http.createServer((req, res) => {
+    const chunks = [];
+    req.on("data", (c) => chunks.push(c));
+    req.on("end", () => {
+      const bodyStr = Buffer.concat(chunks).toString("utf8");
+      calls.push({ method: req.method, url: req.url, body: bodyStr ? JSON.parse(bodyStr) : null });
+
+      if (req.url === "/api/event") {
+        res.writeHead(200, { "Content-Type": "text/event-stream" });
+        sseRes = res;
+        res.write('data: {"type":"server.connected"}\n\n');
+        return;
+      }
+      if (req.url === "/api/session/ses_chat1/message?limit=100&order=desc") {
+        res.writeHead(200, { "Content-Type": "application/json" });
+        res.end(JSON.stringify({
+          data: [
+            { id: "msg_u1", type: "user", text: "Help", time: { created: 1000 } },
+            { id: "msg_syn1", type: "synthetic", text: AUTO_RESUME_TEXT, metadata: { autoResume: true }, time: { created: 2000 } },
+            { id: "msg_e1", type: "assistant", finish: "error", error: { type: LIMIT_ERROR }, time: { created: 3000 } },
+          ].reverse(),
+        }));
+        return;
+      }
+      if (req.url === "/api/session/ses_chat1/revert/stage") {
+        res.writeHead(200, { "Content-Type": "application/json" });
+        res.end(JSON.stringify({ data: { messageID: "msg_syn1" } }));
+        return;
+      }
+      if (req.url === "/api/session/ses_chat1/revert/commit") {
+        res.writeHead(204);
+        res.end();
+        return;
+      }
+      if (req.url === "/api/session/ses_chat1/synthetic") {
+        res.writeHead(200, { "Content-Type": "application/json" });
+        res.end(JSON.stringify({ data: { id: "msg_syn2" } }));
+        return;
+      }
+      res.writeHead(404);
+      res.end();
+    });
+  });
+
+  await new Promise((resolve) => srv.listen(0, "127.0.0.1", resolve));
+  const addr = srv.address();
+  const baseUrl = `http://127.0.0.1:${addr.port}`;
+  const detected = [];
+
+  const coord = new SessionRecoveryCoordinator({
+    getEndpoint: () => ({ baseUrl, headers: { Authorization: "Basic dGVzdA==" } }),
+    onLimitFailed: (info) => detected.push(info),
+  });
+
+  try {
+    coord.start();
+    for (let i = 0; i < 40 && !sseRes; i++) {
+      await new Promise((r) => setTimeout(r, 25));
+    }
+    assert.ok(sseRes, "SSE client should connect to /api/event");
+
+    // Emit probe failure (must be ignored) and real chat failure (must be captured)
+    sseRes.write(
+      `data: ${JSON.stringify({ type: "session.step.failed", created: Date.now(), data: { sessionID: "ses_probe_tmp", error: { type: LIMIT_ERROR } } })}\n\n`
+    );
+    sseRes.write(
+      `data: ${JSON.stringify({ type: "session.step.failed", created: Date.now(), data: { sessionID: "ses_chat1", error: { type: LIMIT_ERROR } } })}\n\n`
+    );
+
+    for (let i = 0; i < 40 && detected.length === 0; i++) {
+      await new Promise((r) => setTimeout(r, 25));
+    }
+    assert.equal(detected.length, 1);
+    assert.equal(detected[0].sessionID, "ses_chat1");
+    assert.equal(coord.pendingSize(), 1);
+
+    const resumeRes = await coord.resumeSession("ses_chat1");
+    assert.equal(resumeRes.ok, true);
+    assert.equal(resumeRes.mode, "synthetic");
+    assert.equal(coord.pendingSize(), 0);
+
+    const stageCall = calls.find((c) => c.url === "/api/session/ses_chat1/revert/stage");
+    assert.deepEqual(stageCall.body, { messageID: "msg_syn1", files: false });
+    const commitCall = calls.find((c) => c.url === "/api/session/ses_chat1/revert/commit");
+    assert.ok(commitCall, "revert/commit should run after revert/stage");
+    const synCall = calls.find((c) => c.url === "/api/session/ses_chat1/synthetic");
+    assert.deepEqual(synCall.body, { text: AUTO_RESUME_TEXT, metadata: { autoResume: true } });
+
+    const fs = require("node:fs");
+    const path = require("node:path");
+    const mainSrc = fs.readFileSync(path.join(__dirname, "..", "src", "main", "main.js"), "utf8");
+    assert.ok(mainSrc.includes("SessionRecoveryCoordinator"), "main.js should integrate SessionRecoveryCoordinator");
+    assert.ok(mainSrc.includes("waitForOtherActiveSessions"), "main.js should check active sessions before cutting sockets");
+  } finally {
+    coord.stop();
+    if (sseRes) sseRes.end();
+    await new Promise((resolve) => srv.close(resolve));
+  }
 });

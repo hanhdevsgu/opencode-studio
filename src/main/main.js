@@ -50,7 +50,6 @@ const {
   mergeStudioSettings,
   parseProxyList,
   probeProxyTcp,
-  resolveSessionAlias,
   rotateWarp,
   saveRouteHealth,
 } = require("./ipRotator");
@@ -72,12 +71,8 @@ const { PublicProxyPool, verifyProxyForOpenCode } = require("./publicProxyPool")
 const { PsiphonManager } = require("./psiphonTunnel");
 const { TorManager } = require("./torTunnel");
 const { checkGitAutoUpdate } = require("./gitAutoUpdate");
-const {
-  extractSessionHandoffContext,
-  isSessionLikelyCapped,
-  loadHandoffAliases,
-  saveHandoffAliases,
-} = require("./sessionHandoff");
+const { getSessionProgressState } = require("./sessionHandoff");
+const { SessionRecoveryCoordinator } = require("./sessionRecovery");
 
 let mainWindow = null;
 let autoRotateTimer = null;
@@ -132,10 +127,10 @@ let standbyPrewarmPromise = null;
 let activeUrnetworkJwt = "";
 let activeUrnetworkClientId = "";
 let warpConsecutiveFails = 0;
-const HANDOFF_ALIASES_PATH = path.join(PROFILE_ROOT, "session-handoffs.json");
 const ROUTE_HEALTH_PATH = path.join(PROFILE_ROOT, "route-health.json");
 const OPENCODE_DB_PATH = path.join(PROFILE_ROOT, "data", "opencode", "opencode.db");
 const PROXY_BURN_COOLDOWN_MS = 10 * 60 * 1000;
+const MAX_IMMEDIATE_CLEAN_IP_RETRIES = 3;
 
 const initialRouteHealth = loadRouteHealth(ROUTE_HEALTH_PATH);
 let warpCooldownUntil = initialRouteHealth.warpCooldownUntil;
@@ -143,10 +138,9 @@ let lastRotationCompletedAt = 0;
 let lastRotationVerifiedClean = false;
 let retryRotateTimer = null;
 let standbyRefreshTimer = null;
+let sessionRecovery = null;
 
 const sessionImmediateLimitMap = new Map();
-const handedOffTargetMap = loadHandoffAliases(HANDOFF_ALIASES_PATH);
-const retiredAbortThrottle = new Map();
 const proxyBurnedUntilMap = initialRouteHealth.burnedProxies;
 
 function persistRouteHealth() {
@@ -157,24 +151,8 @@ function isQuotaRefusalLine(line) {
   return /FreeTierError|FreeUsageLimitError|QuotaExceeded|Free usage limit|used today's free messages/i.test(String(line || ""));
 }
 
-function getAncestorSessionIds(sessionId) {
-  const ancestors = [];
-  let cur = String(sessionId || "");
-  const visited = new Set([cur]);
-  while (cur) {
-    let parent = "";
-    for (const [oldId, nextId] of handedOffTargetMap.entries()) {
-      if (nextId === cur && !visited.has(oldId)) {
-        parent = oldId;
-        break;
-      }
-    }
-    if (!parent) break;
-    visited.add(parent);
-    ancestors.unshift(parent);
-    cur = parent;
-  }
-  return ancestors;
+function extractSessionIdFromLog(line) {
+  return String(line || "").match(/sessionID=(ses_[^\s"']+)/)?.[1] || "";
 }
 
 const ROTATE_LOG_PATH = path.join(PROFILE_ROOT, "rotate.log");
@@ -194,8 +172,18 @@ function pushLog(line) {
       // Ignore rotate log write errors.
     }
   }
-  const isInternalStatus = /^\[(?:proxy|auto-rotate|gate|warp-|psiphon|urnetwork|tor|studio|rotator|proxy-pool|proxyxoay|standby)/i.test(String(line || ""));
+  const isInternalStatus = /^\[(?:proxy|auto-rotate|gate|warp-|psiphon|urnetwork|tor|studio|rotator|proxy-pool|proxyxoay|standby|recovery)/i.test(String(line || ""));
   if (!isInternalStatus && isRateLimitLogLine(line) && settings.autoRotateOnLimit !== false) {
+    const logSid = extractSessionIdFromLog(line);
+    if (logSid && sessionRecovery) {
+      if (sessionRecovery.isSessionBlocked(logSid, false)) {
+        return;
+      }
+      sessionRecovery.pendingInsert(logSid);
+      if (rateLimitGuard.inFlight) {
+        return;
+      }
+    }
     const logTs = parseLogTimestampMs(line);
     if (logTs > 0 && lastRotationCompletedAt > 0 && logTs < lastRotationCompletedAt - 400) {
       return;
@@ -671,12 +659,6 @@ async function resolveTargetSessionAndModel(triggerLine, port, auth) {
   }
   if (!sessionId) return { sessionId: "", sessionObj: null, modelLabel: "current-model" };
 
-  const activeSessionId = resolveSessionAlias(handedOffTargetMap, sessionId);
-  if (activeSessionId && activeSessionId !== sessionId) {
-    sessionId = activeSessionId;
-    sessionObj = null;
-  }
-
   if (!sessionObj) {
     try {
       const sRes = await fetch(`http://127.0.0.1:${port}/api/session/${encodeURIComponent(sessionId)}`, {
@@ -714,165 +696,112 @@ async function resolveTargetSessionAndModel(triggerLine, port, auth) {
   return { sessionId, sessionObj, model, modelLabel };
 }
 
-function interruptSessionBestEffort(sessionId, port, auth) {
-  if (!sessionId || !auth) return;
-  void fetch(`http://127.0.0.1:${port}/api/session/${encodeURIComponent(sessionId)}/interrupt`, {
-    method: "POST",
-    headers: { Authorization: auth, "Content-Type": "application/json" },
-    body: JSON.stringify({}),
-    signal: AbortSignal.timeout(3000),
-  }).catch(() => {});
-}
-
-function archiveRetiredSessionBestEffort(sessionId, rawTitle, port, auth) {
-  if (!sessionId || !auth) return;
-  const archivedTitle = `[Da chuyen tiep] ${String(rawTitle || "Session").replace(/^\[Da chuyen tiep\]\s*/i, "").trim()}`;
-  void fetch(`http://127.0.0.1:${port}/api/session/${encodeURIComponent(sessionId)}`, {
-    method: "PATCH",
-    headers: { Authorization: auth, "Content-Type": "application/json" },
-    body: JSON.stringify({ archived: true, title: archivedTitle }),
-    signal: AbortSignal.timeout(3000),
-  }).catch(() => {});
-}
-
-/** Build a compact continuation session when an oversized or capped session triggers 429 on verified clean IPs. */
-async function handoffOverLimitSession(oldSessionId, sessionObj, port, auth) {
-  try {
-    const headers = { Authorization: auth, "Content-Type": "application/json" };
-    let digest = extractSessionHandoffContext(OPENCODE_DB_PATH, oldSessionId, {
-      ancestorIds: getAncestorSessionIds(oldSessionId),
-      maxChars: 4200,
-    });
-
-    if (!digest) {
-      const mRes = await fetch(`http://127.0.0.1:${port}/api/session/${encodeURIComponent(oldSessionId)}/message?limit=40`, {
-        headers: { Authorization: auth },
-        signal: AbortSignal.timeout(5000),
-      });
-      const mJson = mRes.ok ? await mRes.json() : null;
-      const items = Array.isArray(mJson?.items) ? mJson.items : Array.isArray(mJson?.data) ? mJson.data : [];
-      const lines = [];
-      let totalChars = 0;
-      for (const item of items.slice().reverse()) {
-        if (!item || (item.type !== "user" && item.type !== "assistant")) continue;
-        if (item.finish === "error" || item.error) continue;
-        let txt = typeof item.text === "string" ? item.text : "";
-        if (!txt && Array.isArray(item.content)) {
-          txt = item.content
-            .filter((p) => p && p.type === "text" && typeof p.text === "string")
-            .map((p) => p.text)
-            .join("\n");
-        }
-        txt = txt.replace(/\s+/g, " ").trim();
-        if (!txt || /^(?:tiep\s*tuc|hi|alo)$/i.test(txt)) continue;
-        const snippet = `[${item.type === "user" ? "User" : "Assistant"}]: ${txt.slice(0, 650)}`;
-        if (totalChars + snippet.length > 3500) break;
-        lines.push(snippet);
-        totalChars += snippet.length;
-      }
-      digest = lines.join("\n");
-    }
-
-    const rawTitle = String(sessionObj?.title || "Session").replace(/\s*\(Auto-Continue.*\)$/i, "").trim();
-    const newTitle = `${rawTitle} (Auto-Continue)`;
-    const createBody = {
-      title: newTitle,
-      agent: sessionObj?.agent || "build",
-      ...(sessionObj?.model ? { model: sessionObj.model } : {}),
-      ...(sessionObj?.location?.directory ? { location: { directory: sessionObj.location.directory } } : {}),
-    };
-    const cRes = await fetch(`http://127.0.0.1:${port}/api/session`, {
-      method: "POST",
-      headers,
-      body: JSON.stringify(createBody),
-      signal: AbortSignal.timeout(5000),
-    });
-    if (!cRes.ok) {
-      pushLog(`[auto-rotate] session handoff create failed: HTTP ${cRes.status}`);
-      return false;
-    }
-    const cJson = await cRes.json();
-    const newId = cJson?.data?.id || "";
-    if (!newId) return false;
-
-    const contextBody = digest || "(Khong co ngu canh cu trong DB; hay kiem tra thu muc workspace va tiep tuc tac vu truoc.)";
-    const handoffText = `Phien cu (${oldSessionId}) da cham gioi han moi phien cua gateway mien phi. Tom tat ngu canh & file da lam de tiep tuc lien mach:\n\n${contextBody}\n\ntiep tuc`;
-    interruptSessionBestEffort(oldSessionId, port, auth);
-    archiveRetiredSessionBestEffort(oldSessionId, rawTitle, port, auth);
-    handedOffTargetMap.set(oldSessionId, newId);
-    saveHandoffAliases(HANDOFF_ALIASES_PATH, handedOffTargetMap);
-    const pRes = await fetch(`http://127.0.0.1:${port}/api/session/${encodeURIComponent(newId)}/prompt`, {
-      method: "POST",
-      headers,
-      body: JSON.stringify({ text: handoffText }),
-      signal: AbortSignal.timeout(8000),
-    });
-    pushLog(`[auto-rotate] handed off over-limit session ${oldSessionId} -> ${newId} -> HTTP ${pRes.status}`);
-    emitOpenSession(newId, newTitle, port);
-    return true;
-  } catch (err) {
-    pushLog(`[auto-rotate] session handoff error: ${err?.message || err}`);
-    return false;
-  }
-}
-
-async function continueSessionAfterRotate(triggerLine) {
+async function continueSessionAfterRotate(triggerLine, explicitSessionId = "") {
   const port = Number(settings.port) || 28900;
   const auth = readServerBasicAuthHeader();
   if (!auth) return { sessionId: "", ok: false };
 
-  const headers = { Authorization: auth, "Content-Type": "application/json" };
-  const { sessionId, sessionObj, modelLabel } = await resolveTargetSessionAndModel(triggerLine, port, auth);
+  let sessionId = String(explicitSessionId || "").trim();
+  let sessionObj = null;
+  let modelLabel = "current";
+  if (!sessionId) {
+    const resolved = await resolveTargetSessionAndModel(triggerLine, port, auth);
+    sessionId = resolved.sessionId;
+    sessionObj = resolved.sessionObj;
+    modelLabel = resolved.modelLabel;
+  }
   if (!sessionId) return { sessionId: "", ok: false };
 
-  try {
-    const pRes = await fetch(`http://127.0.0.1:${port}/api/session/${encodeURIComponent(sessionId)}/prompt`, {
-      method: "POST",
-      headers,
-      body: JSON.stringify({ text: "tiep tuc" }),
-      signal: AbortSignal.timeout(8000),
-    });
-    pushLog(`[auto-rotate] auto-continued session ${sessionId} (${modelLabel}) -> HTTP ${pRes.status}`);
-    return { sessionId, sessionObj, ok: pRes.ok };
-  } catch (err) {
-    pushLog(`[auto-rotate] auto-continue failed: ${err?.message || err}`);
-    return { sessionId, sessionObj, ok: false };
+  if (!sessionRecovery) {
+    const headers = { Authorization: auth, "Content-Type": "application/json" };
+    try {
+      const pRes = await fetch(`http://127.0.0.1:${port}/api/session/${encodeURIComponent(sessionId)}/prompt`, {
+        method: "POST",
+        headers,
+        body: JSON.stringify({ text: "tiep tuc" }),
+        signal: AbortSignal.timeout(8000),
+      });
+      pushLog(`[auto-rotate] auto-continued session ${sessionId} (${modelLabel}) -> HTTP ${pRes.status}`);
+      return { sessionId, sessionObj, ok: pRes.ok };
+    } catch (err) {
+      pushLog(`[auto-rotate] auto-continue failed: ${err?.message || err}`);
+      return { sessionId, sessionObj, ok: false };
+    }
   }
+
+  const res = await sessionRecovery.resumeSession(sessionId);
+  if (res.ok) {
+    pushLog(`[auto-rotate] auto-continued session ${sessionId} (${modelLabel}) via ${res.mode} -> HTTP ${res.status}`);
+    return { sessionId, sessionObj, ok: true };
+  }
+  pushLog(`[auto-rotate] auto-continue failed on ${sessionId}: ${res.reason || "unknown"}`);
+  return { sessionId, sessionObj, ok: false };
 }
 
-function emitOpenSession(sessionId, title = "", port = Number(settings.port) || 28900) {
-  if (!sessionId || !mainWindow || mainWindow.isDestroyed()) return;
-  const authToken = serverManager.authToken || "";
-  const url = buildServerAuthUrl(`http://127.0.0.1:${port}`, authToken, sessionId);
-  mainWindow.webContents.send("studio:openSession", { sessionId, title, url });
+function getSessionCapEntry(sessionId) {
+  if (!sessionId) return null;
+  const progressBefore = getSessionProgressState(OPENCODE_DB_PATH, sessionId);
+  const limitEntry = sessionImmediateLimitMap.get(sessionId) || {
+    lastNonErrorId: progressBefore?.latestNonErrorAssistantId || "",
+    consecutiveVerifiedCaps: 0,
+  };
+  const curNonErr = progressBefore?.latestNonErrorAssistantId || "";
+  if (curNonErr && curNonErr !== limitEntry.lastNonErrorId) {
+    limitEntry.lastNonErrorId = curNonErr;
+    limitEntry.consecutiveVerifiedCaps = 0;
+  }
+  sessionImmediateLimitMap.set(sessionId, limitEntry);
+  return { limitEntry, progressBefore };
+}
+
+async function drainPendingSessionsAfterRotate(triggerLine, incomingSid, isStartupCheck, quotaRefusal) {
+  if (isStartupCheck) return;
+  const pendingIds = sessionRecovery ? sessionRecovery.pendingTakeAll() : [];
+  if (incomingSid && !pendingIds.includes(incomingSid)) {
+    pendingIds.push(incomingSid);
+  }
+  const activeNow = sessionRecovery ? await sessionRecovery.fetchActiveSessionIds() : [];
+  for (const sid of pendingIds) {
+    if (!sid) continue;
+    if (activeNow.includes(sid)) {
+      pushLog(`[auto-rotate] session ${sid} already active on new IP; skipping duplicate resume.`);
+      continue;
+    }
+    const capState = quotaRefusal ? getSessionCapEntry(sid) : null;
+    if (
+      quotaRefusal &&
+      capState &&
+      capState.limitEntry.consecutiveVerifiedCaps >= MAX_IMMEDIATE_CLEAN_IP_RETRIES
+    ) {
+      pushLog(
+        `[auto-rotate] session ${sid} hit quota across ${capState.limitEntry.consecutiveVerifiedCaps} consecutive clean IPs with no progress (upstream session cap or context limit); paused auto-retry while staying in ${sid}.`
+      );
+      continue;
+    }
+    const contRes = await continueSessionAfterRotate(triggerLine, sid);
+    if (!contRes.ok) {
+      if (sessionRecovery) sessionRecovery.pendingInsert(sid);
+      continue;
+    }
+    if (quotaRefusal && lastRotationVerifiedClean) {
+      const st = sessionImmediateLimitMap.get(sid) || {
+        lastNonErrorId: capState?.progressBefore?.latestNonErrorAssistantId || "",
+        consecutiveVerifiedCaps: 0,
+      };
+      st.consecutiveVerifiedCaps += 1;
+      sessionImmediateLimitMap.set(sid, st);
+    }
+  }
 }
 
 async function handleAutoRotateOnLimit(triggerLine) {
-  const rawIncomingSid = String(triggerLine || "").match(/sessionID=(ses_[^\s"']+)/)?.[1] || "";
-  if (rawIncomingSid && handedOffTargetMap.has(rawIncomingSid)) {
-    const activeTargetSid = resolveSessionAlias(handedOffTargetMap, rawIncomingSid);
-    const port = Number(settings.port) || 28900;
-    const auth = readServerBasicAuthHeader();
-    const lastAbort = retiredAbortThrottle.get(rawIncomingSid) || 0;
-    if (Date.now() - lastAbort > 3000) {
-      retiredAbortThrottle.set(rawIncomingSid, Date.now());
-      interruptSessionBestEffort(rawIncomingSid, port, auth);
-      archiveRetiredSessionBestEffort(rawIncomingSid, "Session", port, auth);
-    }
-    if (activeTargetSid && isSessionLikelyCapped(OPENCODE_DB_PATH, activeTargetSid)) {
-      triggerLine = `sessionID=${activeTargetSid} QuotaExceeded: Free usage limit reached`;
-    } else {
-      if (activeTargetSid) emitOpenSession(activeTargetSid, "", port);
-      pushLog(`[auto-rotate] ignored & interrupted retired session ${rawIncomingSid} -> ${activeTargetSid}`);
-      return;
-    }
-  }
   if (!rateLimitGuard.canTrigger()) return;
   rateLimitGuard.markStart();
   if (retryRotateTimer) {
     clearTimeout(retryRotateTimer);
     retryRotateTimer = null;
   }
+  let hasDeferredPending = false;
   try {
     const isStartupCheck = String(triggerLine || "").startsWith("[startup]");
     const quotaRefusal = isQuotaRefusalLine(triggerLine);
@@ -880,22 +809,35 @@ async function handleAutoRotateOnLimit(triggerLine) {
 
     const port = Number(settings.port) || 28900;
     const auth = readServerBasicAuthHeader();
-    let incomingSid = String(triggerLine || "").match(/sessionID=(ses_[^\s"']+)/)?.[1] || "";
-    let incomingSessionObj = null;
+    let incomingSid = extractSessionIdFromLog(triggerLine);
     if (!incomingSid && !isStartupCheck && auth) {
       const resolved = await resolveTargetSessionAndModel(triggerLine, port, auth);
       incomingSid = resolved.sessionId;
-      incomingSessionObj = resolved.sessionObj;
+    }
+    if (!isStartupCheck && incomingSid && sessionRecovery) {
+      sessionRecovery.pendingInsert(incomingSid);
     }
 
-    if (incomingSid && !isStartupCheck && quotaRefusal) {
-      const prevEntry = sessionImmediateLimitMap.get(incomingSid) || { count: 0, lastAttachedAt: 0, freshVerified: false };
-      if (prevEntry.lastAttachedAt > 0 && Date.now() - prevEntry.lastAttachedAt < 120000) {
-        prevEntry.count += 1;
-      } else {
-        prevEntry.count = 0;
-      }
-      sessionImmediateLimitMap.set(incomingSid, prevEntry);
+    const capCheck = incomingSid && !isStartupCheck && quotaRefusal
+      ? getSessionCapEntry(incomingSid)
+      : null;
+    if (
+      capCheck &&
+      capCheck.limitEntry.consecutiveVerifiedCaps >= MAX_IMMEDIATE_CLEAN_IP_RETRIES &&
+      (!sessionRecovery || sessionRecovery.pendingSize() <= 1)
+    ) {
+      if (sessionRecovery) sessionRecovery.pendingTakeAll();
+      pushLog(
+        `[auto-rotate] session ${incomingSid} hit quota across ${capCheck.limitEntry.consecutiveVerifiedCaps} consecutive clean IPs with no progress (upstream session cap on CLI 2.6.4); paused auto-retry before wasting more IPs.`
+      );
+      return;
+    }
+
+    if (!isStartupCheck && sessionRecovery) {
+      await sessionRecovery.waitForOtherActiveSessions({
+        maxWaitMs: 12000,
+        shouldAbort: () => appQuitting,
+      });
     }
 
     const summary = await performRotationByStrategy();
@@ -927,42 +869,15 @@ async function handleAutoRotateOnLimit(triggerLine) {
     if (!usingRelay) {
       await new Promise((r) => setTimeout(r, 400));
     }
-    if (!isStartupCheck) {
-      const entry = incomingSid ? sessionImmediateLimitMap.get(incomingSid) : null;
-      const cappedInDb = Boolean(quotaRefusal && incomingSid && isSessionLikelyCapped(OPENCODE_DB_PATH, incomingSid));
-      const shouldHandoff = Boolean(
-        quotaRefusal
-        && incomingSid
-        && lastRotationVerifiedClean
-        && auth
-        && (cappedInDb || (entry && (entry.count >= 2 || (entry.freshVerified && entry.count >= 1))))
-      );
-      if (shouldHandoff) {
-        if (!incomingSessionObj) {
-          const resolved = await resolveTargetSessionAndModel(triggerLine, port, auth);
-          incomingSessionObj = resolved.sessionObj;
-        }
-        const handedOff = await handoffOverLimitSession(incomingSid, incomingSessionObj, port, auth);
-        if (handedOff) {
-          sessionImmediateLimitMap.delete(incomingSid);
-        } else {
-          await continueSessionAfterRotate(triggerLine);
-          if (entry) {
-            entry.lastAttachedAt = Date.now();
-            entry.freshVerified = Boolean(lastRotationVerifiedClean);
-          }
-        }
-      } else {
-        const contRes = await continueSessionAfterRotate(triggerLine);
-        if (contRes.sessionId && lastRotationVerifiedClean) {
-          const st = sessionImmediateLimitMap.get(contRes.sessionId) || { count: 0, lastAttachedAt: 0, freshVerified: false };
-          st.lastAttachedAt = Date.now();
-          st.freshVerified = Boolean(lastRotationVerifiedClean);
-          sessionImmediateLimitMap.set(contRes.sessionId, st);
-        }
-      }
-    }
+    await drainPendingSessionsAfterRotate(triggerLine, incomingSid, isStartupCheck, quotaRefusal);
     lastRotationCompletedAt = Date.now();
+    hasDeferredPending = Boolean(
+      !appQuitting &&
+      settings.autoRotateOnLimit !== false &&
+      sessionRecovery &&
+      sessionRecovery.pendingSize() > 0 &&
+      lastRotationVerifiedClean
+    );
     setTimeout(() => void prewarmStandbyProxy(), 1200);
     const ipRes = await refreshAndBroadcastIp();
     if (ipRes.ok) pushLog(`[auto-rotate] current IP: ${ipRes.ip}`);
@@ -975,16 +890,55 @@ async function handleAutoRotateOnLimit(triggerLine) {
     }
   } finally {
     rateLimitGuard.markEnd();
+    if (hasDeferredPending && !retryRotateTimer) {
+      retryRotateTimer = setTimeout(() => {
+        retryRotateTimer = null;
+        if (!appQuitting && settings.autoRotateOnLimit !== false && rateLimitGuard.canTrigger()) {
+          void handleAutoRotateOnLimit("[auto-rotate] pending-queue-drain");
+        }
+      }, 600);
+    }
   }
 }
 
 const serverManager = new OpenCodeServerManager({
   onStatus: (status) => {
+    if (status?.status === "running" && sessionRecovery && !appQuitting) {
+      sessionRecovery.start();
+    }
     if (mainWindow && !mainWindow.isDestroyed()) {
       mainWindow.webContents.send("studio:serverStatus", status);
     }
   },
   onLog: pushLog,
+});
+
+sessionRecovery = new SessionRecoveryCoordinator({
+  getEndpoint: () => {
+    const auth = readServerBasicAuthHeader();
+    if (!auth) return null;
+    const port = serverManager.port || Number(settings.port) || 28900;
+    return { baseUrl: `http://127.0.0.1:${port}`, headers: { Authorization: auth } };
+  },
+  log: (line) => pushLog(line),
+  onLimitFailed: (info) => {
+    if (settings.autoRotateOnLimit === false || appQuitting) return;
+    if (info.sessionID) {
+      pushLog(`[auto-rotate] SSE limit detected (${info.type}) on ${info.sessionID}`);
+    }
+    void handleAutoRotateOnLimit(
+      `[sse:${info.type}] sessionID=${info.sessionID || ""} ${info.message || ""}`
+    );
+  },
+  onRetryScheduled: (info) => {
+    if (settings.autoRotateOnLimit === false || appQuitting) return;
+    if (!rateLimitGuard.inFlight && rateLimitGuard.canTrigger()) {
+      pushLog(`[auto-rotate] SSE retry scheduled (${info.sessionID || "unknown"}) -> rotating IP cleanly`);
+      void handleAutoRotateOnLimit(
+        `[sse:session.retry.scheduled] sessionID=${info.sessionID || ""} ${info.message || ""}`
+      );
+    }
+  },
 });
 
 function broadcastProxyState() {
@@ -1222,16 +1176,23 @@ ipcMain.handle("studio:saveSettings", async (_ev, next) => {
 
 ipcMain.handle("studio:rotateProxy", async () => {
   proxyBurnedUntilMap.clear();
+  sessionImmediateLimitMap.clear();
   warpCooldownUntil = 0;
   persistRouteHealth();
   const summary = await performRotationByStrategy();
   pushLog(`[rotator] manual rotation: ${summary}`);
-  await serverManager.start({
-    port: settings.port,
-    cliPathOverride: settings.cliPathOverride,
-    proxyRotator: getEffectiveProxyRotator(),
-    forceRestart: true,
-  });
+  const usingRelay = Boolean(activeRelayUrl);
+  if (!usingRelay) {
+    await serverManager.start({
+      port: settings.port,
+      cliPathOverride: settings.cliPathOverride,
+      proxyRotator: getEffectiveProxyRotator(),
+      forceRestart: true,
+    });
+  }
+  if (sessionRecovery && sessionRecovery.pendingSize() > 0 && lastRotationVerifiedClean) {
+    await drainPendingSessionsAfterRotate("[manual-rotate]", "", false, false);
+  }
   const ipRes = await refreshAndBroadcastIp();
   if (ipRes.ok) pushLog(`[rotator] current IP: ${ipRes.ip}`);
   return rotator.getState();
@@ -1458,13 +1419,12 @@ ipcMain.handle("studio:getTokenStats", async () => refreshAndBroadcastTokenStats
 ipcMain.handle("studio:resetApp", async () => {
   cachedStartupStream = null;
   activeBuiltInWarpUrl = "";
-  handedOffTargetMap.clear();
   sessionImmediateLimitMap.clear();
   proxyBurnedUntilMap.clear();
   warpCooldownUntil = 0;
   persistRouteHealth();
   try {
-    fs.rmSync(HANDOFF_ALIASES_PATH, { force: true });
+    fs.rmSync(path.join(PROFILE_ROOT, "session-handoffs.json"), { force: true });
   } catch {
     // Ignore missing alias file.
   }
@@ -1590,6 +1550,9 @@ app.whenReady().then(async () => {
   configureAutoRotateTimer();
   void resolveAndSendStartupStream();
   await serverBootPromise;
+  if (sessionRecovery && !appQuitting) {
+    sessionRecovery.start();
+  }
   if (!settings.proxyXoayKey) {
     publicProxyPool.startBackgroundHarvester(4);
     setTimeout(() => void prewarmStandbyProxy(), 3500);
@@ -1620,6 +1583,7 @@ app.whenReady().then(async () => {
 
 app.on("before-quit", () => {
   appQuitting = true;
+  if (sessionRecovery) sessionRecovery.stop();
   publicProxyPool.stopBackgroundHarvester();
   if (autoRotateTimer) {
     clearInterval(autoRotateTimer);
