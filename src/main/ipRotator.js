@@ -1,5 +1,9 @@
 const { execFile } = require("node:child_process");
+const fs = require("node:fs");
+const http = require("node:http");
 const net = require("node:net");
+const path = require("node:path");
+const tls = require("node:tls");
 
 const SUPPORTED_PROTOCOLS = new Set(["http:", "https:", "socks4:", "socks5:"]);
 
@@ -255,7 +259,119 @@ async function rotateWarp() {
   };
 }
 
-async function checkPublicIp() {
+function checkIpViaHttpProxy(proxyUrl, timeoutMs = 5000) {
+  return new Promise((resolve) => {
+    let parsed;
+    try {
+      parsed = new URL(proxyUrl);
+    } catch {
+      resolve({ ok: false, ip: null, error: "Invalid proxy URL" });
+      return;
+    }
+
+    const headers = { Host: "api.ipify.org:443" };
+    if (parsed.username || parsed.password) {
+      const creds = `${decodeURIComponent(parsed.username)}:${decodeURIComponent(parsed.password)}`;
+      headers["Proxy-Authorization"] = `Basic ${Buffer.from(creds).toString("base64")}`;
+    }
+
+    let settled = false;
+    let connectReq = null;
+    let tlsSock = null;
+    const finish = (res) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      if (tlsSock && !tlsSock.destroyed) {
+        try { tlsSock.destroy(); } catch {}
+      }
+      if (connectReq && !connectReq.destroyed) {
+        try { connectReq.destroy(); } catch {}
+      }
+      resolve(res);
+    };
+
+    const timer = setTimeout(() => {
+      finish({ ok: false, ip: null, error: "IP check timed out" });
+    }, timeoutMs);
+
+    connectReq = http.request({
+      host: parsed.hostname,
+      port: Number(parsed.port || 80),
+      method: "CONNECT",
+      path: "api.ipify.org:443",
+      headers,
+      timeout: timeoutMs,
+    });
+
+    connectReq.on("connect", (upRes, socket) => {
+      if (upRes.statusCode !== 200) {
+        if (socket) {
+          socket.on("error", () => {});
+          socket.destroy();
+        }
+        finish({
+          ok: false,
+          ip: null,
+          error: upRes.statusCode === 503 ? "waiting-clean-route" : `Proxy HTTP ${upRes.statusCode}`,
+        });
+        return;
+      }
+
+      tlsSock = tls.connect({ socket, servername: "api.ipify.org" }, () => {
+        tlsSock.write("GET /?format=json HTTP/1.1\r\nHost: api.ipify.org\r\nAccept: application/json\r\nConnection: close\r\n\r\n");
+      });
+      let raw = "";
+      tlsSock.on("data", (chunk) => {
+        raw += chunk.toString("utf8");
+      });
+      tlsSock.on("end", () => {
+        const sepIdx = raw.indexOf("\r\n\r\n");
+        const head = sepIdx >= 0 ? raw.slice(0, sepIdx) : "";
+        const body = sepIdx >= 0 ? raw.slice(sepIdx + 4) : raw;
+        const statusMatch = head.match(/^HTTP\/\d\.\d\s+(\d+)/);
+        const status = statusMatch ? Number(statusMatch[1]) : 0;
+        const jsonMatch = body.match(/\{[\s\S]*\}/);
+        if (status === 200 && jsonMatch) {
+          try {
+            const data = JSON.parse(jsonMatch[0]);
+            if (data && data.ip) {
+              finish({ ok: true, ip: data.ip, error: null });
+              return;
+            }
+          } catch {
+            // Fall through to parse error below
+          }
+        }
+        finish({ ok: false, ip: null, error: status ? `HTTP ${status}` : "Invalid IP response" });
+      });
+      tlsSock.on("error", (err) => {
+        finish({ ok: false, ip: null, error: err.message });
+      });
+    });
+
+    connectReq.on("response", (res) => {
+      res.resume();
+      finish({
+        ok: false,
+        ip: null,
+        error: res.statusCode === 503 ? "waiting-clean-route" : `Proxy HTTP ${res.statusCode}`,
+      });
+    });
+    connectReq.on("timeout", () => {
+      finish({ ok: false, ip: null, error: "IP check timed out" });
+    });
+    connectReq.on("error", (err) => {
+      finish({ ok: false, ip: null, error: err.message });
+    });
+    connectReq.end();
+  });
+}
+
+async function checkPublicIp(proxyUrl = "") {
+  if (proxyUrl && /^https?:\/\//i.test(String(proxyUrl))) {
+    return checkIpViaHttpProxy(proxyUrl, 5000);
+  }
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), 5000);
   try {
@@ -349,12 +465,67 @@ function resolveSessionAlias(aliasMap, sessionId) {
   return cur;
 }
 
+function loadRouteHealth(filePath, now = Date.now()) {
+  const burnedProxies = new Map();
+  let warpCooldownUntil = 0;
+  if (!filePath || !fs.existsSync(filePath)) {
+    return { burnedProxies, warpCooldownUntil };
+  }
+  try {
+    const raw = JSON.parse(fs.readFileSync(filePath, "utf8"));
+    if (raw && typeof raw === "object") {
+      if (raw.burnedProxies && typeof raw.burnedProxies === "object") {
+        for (const [proxyUrl, exp] of Object.entries(raw.burnedProxies)) {
+          const until = Number(exp) || 0;
+          if (proxyUrl && until > now) {
+            burnedProxies.set(proxyUrl, until);
+          }
+        }
+      }
+      const warpUntil = Number(raw.warpCooldownUntil) || 0;
+      if (warpUntil > now) {
+        warpCooldownUntil = warpUntil;
+      }
+    }
+  } catch {
+    // Ignore corrupt route-health file and start clean.
+  }
+  return { burnedProxies, warpCooldownUntil };
+}
+
+function saveRouteHealth(filePath, burnedProxies, warpCooldownUntil = 0, now = Date.now()) {
+  if (!filePath) return;
+  try {
+    fs.mkdirSync(path.dirname(filePath), { recursive: true });
+    const prunedProxies = {};
+    if (burnedProxies instanceof Map) {
+      for (const [proxyUrl, exp] of burnedProxies.entries()) {
+        const until = Number(exp) || 0;
+        if (proxyUrl && until > now) {
+          prunedProxies[proxyUrl] = until;
+        }
+      }
+    }
+    const payload = {
+      burnedProxies: prunedProxies,
+      warpCooldownUntil: Number(warpCooldownUntil) > now ? Number(warpCooldownUntil) : 0,
+    };
+    const tmpPath = `${filePath}.tmp`;
+    fs.writeFileSync(tmpPath, JSON.stringify(payload, null, 2), "utf8");
+    fs.renameSync(tmpPath, filePath);
+  } catch {
+    // Ignore route-health persistence failure on locked disk.
+  }
+}
+
 module.exports = {
   ProxyRotator,
   AutoRotateGuard,
   isRateLimitLogLine,
   mergeStudioSettings,
   resolveSessionAlias,
+  loadRouteHealth,
+  saveRouteHealth,
   parseProxyList,
   maskProxyUrl,
   probeProxyTcp,

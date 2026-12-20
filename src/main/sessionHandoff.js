@@ -53,7 +53,9 @@ function isMeaningfulUserText(text) {
   if (!clean) return false;
   if (BOILERPLATE_USER_RE.test(clean)) return false;
   if (/^The environment you are running in is now:/i.test(clean)) return false;
-  if (/^Phien cu \(ses_[^)]+\) da vuot nguong/i.test(clean)) return false;
+  if (/^The server restarted while you were working\./i.test(clean)) return false;
+  if (/^Code Mode catalog updated\./i.test(clean)) return false;
+  if (/^Phien cu \(ses_[^)]+\)/i.test(clean)) return false;
   return true;
 }
 
@@ -178,8 +180,58 @@ function extractSessionHandoffContext(dbPath, sessionId, { ancestorIds = [], max
   }
 }
 
+/**
+ * Check OpenCode SQLite history to tell whether a session has repeatedly failed with
+ * gateway free-usage caps at the tail of its history and should hand off right after IP rotation.
+ */
+function isSessionLikelyCapped(dbPath, sessionId) {
+  if (!dbPath || !sessionId || !fs.existsSync(dbPath)) return false;
+  let db;
+  try {
+    db = new DatabaseSync(dbPath, { readOnly: true });
+    const sessionRow = db
+      .prepare("SELECT tokens_input FROM session_v2 WHERE id = ?")
+      .get(sessionId);
+    const tokensInput = Number(sessionRow?.tokens_input) || 0;
+    const msgRows = db
+      .prepare("SELECT type, data FROM session_message WHERE session_id = ? ORDER BY time_created DESC LIMIT 24")
+      .all(sessionId);
+    let tailQuotaErrors = 0;
+    for (const row of msgRows) {
+      if (row.type !== "assistant") continue;
+      let parsed;
+      try {
+        parsed = JSON.parse(row.data || "{}");
+      } catch {
+        continue;
+      }
+      const errBlob = parsed?.error ? JSON.stringify(parsed.error) : "";
+      if (/free-limit|QuotaExceeded|FreeUsageLimit|Free usage limit|used today's free messages/i.test(errBlob)) {
+        tailQuotaErrors += 1;
+        continue;
+      }
+      if (!parsed?.error && parsed?.finish !== "error" && parsed?.outcome !== "failed") {
+        break;
+      }
+    }
+    return tailQuotaErrors >= 2 && (tokensInput >= 20000 || tailQuotaErrors >= 3);
+  } catch {
+    return false;
+  } finally {
+    if (db) {
+      try {
+        db.close();
+      } catch {
+        // Ignore close errors.
+      }
+    }
+  }
+}
+
 module.exports = {
   loadHandoffAliases,
   saveHandoffAliases,
   extractSessionHandoffContext,
+  isSessionLikelyCapped,
+  isMeaningfulUserText,
 };

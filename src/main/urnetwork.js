@@ -681,7 +681,7 @@ class LocalProxyRelay {
     }
   }
 
-  waitForRotation(timeoutMs = 25000) {
+  waitForRotation(timeoutMs = 90000) {
     if (!this.rotating) return Promise.resolve();
     return new Promise((resolve) => {
       let done = false;
@@ -746,7 +746,9 @@ class LocalProxyRelay {
   }
 
   setUpstream(proxyUrl) {
-    this.dropActiveTunnels();
+    if (this.upstream) {
+      this.dropActiveTunnels();
+    }
     if (!proxyUrl) {
       this.upstream = null;
       return;
@@ -782,7 +784,20 @@ class LocalProxyRelay {
     }
 
     const net = require("net");
-    this.server = http.createServer((req, res) => {
+    this.server = http.createServer(async (req, res) => {
+      if (!this.upstream && this.rotating) {
+        try {
+          const checkUrl = new URL(req.url);
+          if (this.isOpenCodeTarget(checkUrl.hostname)) {
+            req.pause();
+            await this.waitForRotation(90000);
+            req.resume();
+            if (!this.server || res.destroyed || req.destroyed) return;
+          }
+        } catch {
+          // Bad URL is handled uniformly below.
+        }
+      }
       let reqOpts;
       if (this.upstream) {
         const headers = { ...req.headers };
@@ -862,7 +877,7 @@ class LocalProxyRelay {
         this.destroySocket(peerSocket);
       });
       if (!this.upstream && this.rotating && this.isOpenCodeTarget(target)) {
-        await this.waitForRotation(40000);
+        await this.waitForRotation(90000);
         if (!this.server || clientAborted || clientSocket.destroyed) {
           this.destroySocket(clientSocket);
           return;

@@ -45,12 +45,14 @@ const {
   getWarpProxyUrl,
   getWarpStatus,
   isRateLimitLogLine,
+  loadRouteHealth,
   maskProxyUrl,
   mergeStudioSettings,
   parseProxyList,
   probeProxyTcp,
   resolveSessionAlias,
   rotateWarp,
+  saveRouteHealth,
 } = require("./ipRotator");
 const { OpenCodeServerManager, buildServerAuthUrl, resolveOpenCodeCliPath } = require("./opencodeManager");
 const {
@@ -72,6 +74,7 @@ const { TorManager } = require("./torTunnel");
 const { checkGitAutoUpdate } = require("./gitAutoUpdate");
 const {
   extractSessionHandoffContext,
+  isSessionLikelyCapped,
   loadHandoffAliases,
   saveHandoffAliases,
 } = require("./sessionHandoff");
@@ -129,19 +132,26 @@ let standbyPrewarmPromise = null;
 let activeUrnetworkJwt = "";
 let activeUrnetworkClientId = "";
 let warpConsecutiveFails = 0;
-let warpCooldownUntil = 0;
+const HANDOFF_ALIASES_PATH = path.join(PROFILE_ROOT, "session-handoffs.json");
+const ROUTE_HEALTH_PATH = path.join(PROFILE_ROOT, "route-health.json");
+const OPENCODE_DB_PATH = path.join(PROFILE_ROOT, "data", "opencode", "opencode.db");
+const PROXY_BURN_COOLDOWN_MS = 10 * 60 * 1000;
+
+const initialRouteHealth = loadRouteHealth(ROUTE_HEALTH_PATH);
+let warpCooldownUntil = initialRouteHealth.warpCooldownUntil;
 let lastRotationCompletedAt = 0;
 let lastRotationVerifiedClean = false;
 let retryRotateTimer = null;
 let standbyRefreshTimer = null;
-const HANDOFF_ALIASES_PATH = path.join(PROFILE_ROOT, "session-handoffs.json");
-const OPENCODE_DB_PATH = path.join(PROFILE_ROOT, "data", "opencode", "opencode.db");
-const PROXY_BURN_COOLDOWN_MS = 10 * 60 * 1000;
 
 const sessionImmediateLimitMap = new Map();
 const handedOffTargetMap = loadHandoffAliases(HANDOFF_ALIASES_PATH);
 const retiredAbortThrottle = new Map();
-const proxyBurnedUntilMap = new Map();
+const proxyBurnedUntilMap = initialRouteHealth.burnedProxies;
+
+function persistRouteHealth() {
+  saveRouteHealth(ROUTE_HEALTH_PATH, proxyBurnedUntilMap, warpCooldownUntil);
+}
 
 function isQuotaRefusalLine(line) {
   return /FreeTierError|FreeUsageLimitError|QuotaExceeded|used today's free messages/i.test(String(line || ""));
@@ -392,6 +402,7 @@ async function performRotationByStrategy() {
       for (const candidate of orderedCandidates) {
         if (await verifyAndAttachUpstream(candidate, `proxy -> ${maskProxyUrl(candidate)}`, { checkCliQuota: true })) {
           proxyBurnedUntilMap.delete(candidate);
+          persistRouteHealth();
           rotator.index = Math.max(0, rotator.proxies.indexOf(candidate));
           broadcastProxyState();
           lastRotationVerifiedClean = true;
@@ -399,6 +410,7 @@ async function performRotationByStrategy() {
           return details.join(" | ");
         }
         proxyBurnedUntilMap.set(candidate, Date.now() + PROXY_BURN_COOLDOWN_MS);
+        persistRouteHealth();
       }
     }
 
@@ -453,6 +465,7 @@ async function performRotationByStrategy() {
         if (warpRes.ok && warpRes.httpUrl && (await verifyAndAttachUpstream(warpRes.httpUrl, `warp-1.1.1.1 -> ${warpRes.httpUrl}`))) {
           warpConsecutiveFails = 0;
           warpCooldownUntil = 0;
+          persistRouteHealth();
           await psiphon.stop();
           lastRotationVerifiedClean = true;
           details.push(`warp-1.1.1.1 -> ${warpRes.httpUrl}`);
@@ -462,6 +475,7 @@ async function performRotationByStrategy() {
         warpConsecutiveFails += 1;
         if (warpConsecutiveFails >= 2) {
           warpCooldownUntil = Date.now() + 30 * 60 * 1000;
+          persistRouteHealth();
           pushLog("[warp-1.1.1.1] paused 30m after consecutive failures; prioritizing residential P2P");
         }
       }
@@ -871,7 +885,7 @@ async function handleAutoRotateOnLimit(triggerLine) {
 
     if (incomingSid && !isStartupCheck && quotaRefusal) {
       const prevEntry = sessionImmediateLimitMap.get(incomingSid) || { count: 0, lastAttachedAt: 0, freshVerified: false };
-      if (prevEntry.lastAttachedAt > 0 && Date.now() - prevEntry.lastAttachedAt < 15000) {
+      if (prevEntry.lastAttachedAt > 0 && Date.now() - prevEntry.lastAttachedAt < 120000) {
         prevEntry.count += 1;
       } else {
         prevEntry.count = 0;
@@ -910,13 +924,13 @@ async function handleAutoRotateOnLimit(triggerLine) {
     }
     if (!isStartupCheck) {
       const entry = incomingSid ? sessionImmediateLimitMap.get(incomingSid) : null;
+      const cappedInDb = Boolean(quotaRefusal && incomingSid && isSessionLikelyCapped(OPENCODE_DB_PATH, incomingSid));
       const shouldHandoff = Boolean(
         quotaRefusal
         && incomingSid
-        && entry
         && lastRotationVerifiedClean
         && auth
-        && (entry.count >= 2 || (entry.freshVerified && entry.count >= 1))
+        && (cappedInDb || (entry && (entry.count >= 2 || (entry.freshVerified && entry.count >= 1))))
       );
       if (shouldHandoff) {
         if (!incomingSessionObj) {
@@ -928,8 +942,10 @@ async function handleAutoRotateOnLimit(triggerLine) {
           sessionImmediateLimitMap.delete(incomingSid);
         } else {
           await continueSessionAfterRotate(triggerLine);
-          entry.lastAttachedAt = Date.now();
-          entry.freshVerified = Boolean(lastRotationVerifiedClean);
+          if (entry) {
+            entry.lastAttachedAt = Date.now();
+            entry.freshVerified = Boolean(lastRotationVerifiedClean);
+          }
         }
       } else {
         const contRes = await continueSessionAfterRotate(triggerLine);
@@ -973,7 +989,9 @@ function broadcastProxyState() {
 }
 
 async function refreshAndBroadcastIp() {
-  const res = await checkPublicIp();
+  const res = !activeBuiltInWarpUrl && !localRelay.allowDirect
+    ? { ok: false, ip: null, error: "waiting-clean-route" }
+    : await checkPublicIp(activeRelayUrl);
   if (mainWindow && !mainWindow.isDestroyed()) {
     mainWindow.webContents.send("studio:ipUpdated", res);
   }
@@ -1179,6 +1197,7 @@ ipcMain.handle("studio:saveSettings", async (_ev, next) => {
   if (mergedResult.hasProxiesUpdate) {
     rotator.setProxies(mergedResult.parsed.valid);
     proxyBurnedUntilMap.clear();
+    persistRouteHealth();
   }
   rotator.setEnabled(settings.proxyEnabled);
   rotator.setMode(settings.rotationMode);
@@ -1198,6 +1217,8 @@ ipcMain.handle("studio:saveSettings", async (_ev, next) => {
 
 ipcMain.handle("studio:rotateProxy", async () => {
   proxyBurnedUntilMap.clear();
+  warpCooldownUntil = 0;
+  persistRouteHealth();
   const summary = await performRotationByStrategy();
   pushLog(`[rotator] manual rotation: ${summary}`);
   await serverManager.start({
@@ -1435,6 +1456,8 @@ ipcMain.handle("studio:resetApp", async () => {
   handedOffTargetMap.clear();
   sessionImmediateLimitMap.clear();
   proxyBurnedUntilMap.clear();
+  warpCooldownUntil = 0;
+  persistRouteHealth();
   try {
     fs.rmSync(HANDOFF_ALIASES_PATH, { force: true });
   } catch {
@@ -1485,20 +1508,54 @@ app.whenReady().then(async () => {
     localRelay.setAllowDirect(!lockDirectOnBoot);
     localRelay.setUpstream("");
     if (settings.proxyEnabled && rotator.proxies.length > 0) {
-      const firstProxy = rotator.getActiveProxy();
+      const nowMs = Date.now();
+      const total = rotator.proxies.length;
+      const startIdx = Math.max(0, rotator.index);
+      let firstProxy = "";
+      for (let i = 0; i < total; i++) {
+        const cand = rotator.proxies[(startIdx + i) % total];
+        if (cand && (nowMs >= (proxyBurnedUntilMap.get(cand) || 0) || strategyOnBoot === "proxy")) {
+          firstProxy = cand;
+          break;
+        }
+      }
       if (firstProxy) {
-        activeBuiltInWarpUrl = firstProxy;
-        localRelay.setUpstream(firstProxy);
-        pushLog(`[proxy] startup attached -> ${maskProxyUrl(firstProxy)}`);
+        localRelay.setRotating(true);
         void (async () => {
-          const cliPath = resolveOpenCodeCliPath(settings.cliPathOverride);
-          const gate = await verifyProxyForOpenCode(firstProxy, 5000);
-          const cliRes = gate.ok ? await probeOpencodeCliQuota(firstProxy, cliPath, 10000) : { ok: false, reason: gate.reason };
-          if (!cliRes.ok && !appQuitting && activeBuiltInWarpUrl === firstProxy && settings.autoRotateOnLimit && rateLimitGuard.canTrigger()) {
+          let handedOffToRotate = false;
+          try {
+            const cliPath = resolveOpenCodeCliPath(settings.cliPathOverride);
+            const gate = await verifyProxyForOpenCode(firstProxy, 5000);
+            const cliRes = gate.ok ? await probeOpencodeCliQuota(firstProxy, cliPath, 10000) : { ok: false, reason: gate.reason };
+            if (appQuitting) return;
+            if (cliRes.ok) {
+              proxyBurnedUntilMap.delete(firstProxy);
+              persistRouteHealth();
+              rotator.index = Math.max(0, rotator.proxies.indexOf(firstProxy));
+              activeBuiltInWarpUrl = firstProxy;
+              localRelay.setUpstream(firstProxy);
+              pushLog(`[proxy] startup verified -> ${maskProxyUrl(firstProxy)}`);
+              return;
+            }
+            proxyBurnedUntilMap.set(firstProxy, Date.now() + PROXY_BURN_COOLDOWN_MS);
+            persistRouteHealth();
             pushLog(`[proxy] startup proxy quota/health check failed (${cliRes.reason}) -> rotating to clean route...`);
-            void handleAutoRotateOnLimit(`[startup] proxy-${cliRes.reason}`);
+            if (settings.autoRotateOnLimit && rateLimitGuard.canTrigger()) {
+              handedOffToRotate = true;
+              void handleAutoRotateOnLimit(`[startup] proxy-${cliRes.reason}`);
+            }
+          } finally {
+            if (!handedOffToRotate && !rateLimitGuard.inFlight) {
+              localRelay.setRotating(false);
+            }
           }
         })();
+      } else if (settings.autoRotateOnLimit !== false && strategyOnBoot !== "proxy") {
+        localRelay.setRotating(true);
+        pushLog("[proxy] custom proxies in cooldown -> rotating to free clean route...");
+        if (rateLimitGuard.canTrigger()) {
+          void handleAutoRotateOnLimit("[startup] custom-proxies-cooldown");
+        }
       }
     } else if (settings.proxyXoayKey) {
       void (async () => {
@@ -1513,6 +1570,9 @@ app.whenReady().then(async () => {
           pushLog(`[proxyxoay] startup skipped (${initPx.reason || "connect-failed"})`);
         }
       })();
+    } else if (lockDirectOnBoot && rateLimitGuard.canTrigger()) {
+      localRelay.setRotating(true);
+      void handleAutoRotateOnLimit("[startup] initial-clean-route");
     }
     return serverManager.start({
       port: settings.port,

@@ -499,3 +499,101 @@ test("sessionHandoff persists aliases and extracts SQLite context across ancesto
     fs.rmSync(tmp, { recursive: true, force: true });
   }
 });
+
+test("routeHealth persists active cooldowns and prunes expired entries across restarts", () => {
+  const os = require("node:os");
+  const path = require("node:path");
+  const fs = require("node:fs");
+  const { loadRouteHealth, saveRouteHealth } = require("../src/main/ipRotator");
+
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "route-health-"));
+  try {
+    const filePath = path.join(tmp, "route-health.json");
+    const now = 1_700_000_000_000;
+    const burned = new Map([
+      ["http://expired:1000", now - 5000],
+      ["http://active:2000", now + 60000],
+    ]);
+    saveRouteHealth(filePath, burned, now + 120000, now);
+    const loaded = loadRouteHealth(filePath, now + 1000);
+    assert.equal(loaded.burnedProxies.has("http://expired:1000"), false);
+    assert.equal(loaded.burnedProxies.get("http://active:2000"), now + 60000);
+    assert.equal(loaded.warpCooldownUntil, now + 120000);
+
+    const afterExpiry = loadRouteHealth(filePath, now + 200000);
+    assert.equal(afterExpiry.burnedProxies.size, 0);
+    assert.equal(afterExpiry.warpCooldownUntil, 0);
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test("isMeaningfulUserText skips synthetic server/catalog/handoff boilerplate and isSessionLikelyCapped detects repeated caps", () => {
+  const os = require("node:os");
+  const path = require("node:path");
+  const fs = require("node:fs");
+  const { DatabaseSync } = require("node:sqlite");
+  const { isMeaningfulUserText, isSessionLikelyCapped } = require("../src/main/sessionHandoff");
+
+  assert.equal(isMeaningfulUserText("The server restarted while you were working. Continue from where you left off."), false);
+  assert.equal(isMeaningfulUserText("Code Mode catalog updated. Namespaces no longer available"), false);
+  assert.equal(isMeaningfulUserText("Phien cu (ses_abc) da cham gioi han moi phien cua gateway mien phi."), false);
+  assert.equal(isMeaningfulUserText("làm tool bug đồ minecraft 1.12.2 dc ko ?"), true);
+
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "cap-detect-"));
+  try {
+    const dbPath = path.join(tmp, "opencode.db");
+    const db = new DatabaseSync(dbPath);
+    db.exec(`
+      CREATE TABLE session_v2 (id TEXT PRIMARY KEY, tokens_input INTEGER DEFAULT 0);
+      CREATE TABLE session_message (id TEXT PRIMARY KEY, session_id TEXT, type TEXT, time_created INTEGER, data TEXT);
+    `);
+    db.prepare("INSERT INTO session_v2 VALUES (?, ?)").run("ses_single", 50000);
+    db.prepare("INSERT INTO session_message VALUES (?, ?, ?, ?, ?)").run(
+      "m1", "ses_single", "assistant", 1000, JSON.stringify({ error: { type: "provider.free-limit" } })
+    );
+    assert.equal(isSessionLikelyCapped(dbPath, "ses_single"), false);
+
+    db.prepare("INSERT INTO session_v2 VALUES (?, ?)").run("ses_capped", 65000);
+    db.prepare("INSERT INTO session_message VALUES (?, ?, ?, ?, ?)").run(
+      "c1", "ses_capped", "assistant", 1000, JSON.stringify({ finish: "stop" })
+    );
+    db.prepare("INSERT INTO session_message VALUES (?, ?, ?, ?, ?)").run(
+      "c2", "ses_capped", "assistant", 2000, JSON.stringify({ error: { type: "provider.free-limit" } })
+    );
+    db.prepare("INSERT INTO session_message VALUES (?, ?, ?, ?, ?)").run(
+      "c3", "ses_capped", "assistant", 3000, JSON.stringify({ error: { message: "Free usage limit reached" } })
+    );
+    assert.equal(isSessionLikelyCapped(dbPath, "ses_capped"), true);
+
+    db.prepare("INSERT INTO session_message VALUES (?, ?, ?, ?, ?)").run(
+      "c4", "ses_capped", "assistant", 4000, JSON.stringify({ finish: "stop" })
+    );
+    assert.equal(isSessionLikelyCapped(dbPath, "ses_capped"), false);
+    db.close();
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test("checkPublicIp reports waiting-clean-route when relay blocks DIRECT with 503", async () => {
+  const http = require("node:http");
+  const { checkPublicIp } = require("../src/main/ipRotator");
+  const mockRelay = http.createServer((_req, res) => {
+    res.writeHead(503);
+    res.end("No Clean Proxy");
+  });
+  mockRelay.on("connect", (_req, clientSocket) => {
+    clientSocket.write("HTTP/1.1 503 No Clean Proxy\r\n\r\n");
+    clientSocket.destroy();
+  });
+  await new Promise((resolve) => mockRelay.listen(0, "127.0.0.1", resolve));
+  try {
+    const port = mockRelay.address().port;
+    const res = await checkPublicIp(`http://127.0.0.1:${port}`);
+    assert.equal(res.ok, false);
+    assert.equal(res.error, "waiting-clean-route");
+  } finally {
+    await new Promise((resolve) => mockRelay.close(resolve));
+  }
+});
