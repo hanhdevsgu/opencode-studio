@@ -101,6 +101,7 @@ test("buildWireproxyConfig formats valid isolated HTTP and SOCKS5 WARP config", 
   );
   assert.match(conf, /PrivateKey = PRIV_KEY/);
   assert.match(conf, /Address = 172\.16\.0\.2\/32, 2606:4700::2\/128/);
+  assert.match(conf, /AllowedIPs = 0\.0\.0\.0\/0, ::\/0/);
   assert.match(conf, /\[Socks5\]\nBindAddress = 127\.0\.0\.1:40000/);
   assert.match(conf, /\[http\]\nBindAddress = 127\.0\.0\.1:40001/);
 });

@@ -73,6 +73,7 @@ function buildWireproxyConfig(profile, socksPort = 40000, httpPort = socksPort +
     "[Peer]",
     `PublicKey = ${profile.peerPublicKey}`,
     `Endpoint = ${profile.endpoint}`,
+    "AllowedIPs = 0.0.0.0/0, ::/0",
     "",
     "[Socks5]",
     `BindAddress = 127.0.0.1:${socksPort}`,

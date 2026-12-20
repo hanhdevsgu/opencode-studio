@@ -59,15 +59,8 @@ function probeTlsOpenCodeOnSocket(sock, timeoutMs, finish) {
     tlsSock = tls.connect(
       { socket: sock, servername: "opencode.ai", timeout: timeoutMs },
       () => {
-        const body = JSON.stringify({
-          model: "deepseek-v4.1-flash-free",
-          messages: [{ role: "user", content: "OK" }],
-          max_tokens: 1,
-        });
         tlsSock.write(
-          `POST /inference/openai/v1/chat/completions HTTP/1.1\r\nHost: opencode.ai\r\nContent-Type: application/json\r\nContent-Length: ${Buffer.byteLength(
-            body
-          )}\r\nConnection: close\r\n\r\n${body}`
+          "GET / HTTP/1.1\r\nHost: opencode.ai\r\nUser-Agent: opencode/latest/2.6.4/cli\r\nConnection: close\r\n\r\n"
         );
       }
     );
@@ -79,7 +72,7 @@ function probeTlsOpenCodeOnSocket(sock, timeoutMs, finish) {
   tlsSock.on("data", (chunk) => {
     resp += chunk.toString("utf8");
     const headerEnd = resp.indexOf("\r\n\r\n");
-    if (headerEnd !== -1 && (resp.length >= headerEnd + 256 || /Content-Length:\s*0\b/i.test(resp.slice(0, headerEnd)))) {
+    if (headerEnd !== -1) {
       try { tlsSock.destroy(); } catch {}
     }
   });
@@ -93,8 +86,8 @@ function probeTlsOpenCodeOnSocket(sock, timeoutMs, finish) {
       return;
     }
     const statusLine = resp.split("\r\n")[0] || "";
-    const isOpenCodeResp = /x-opencode-log-id|chat\.completion|choices|openai/i.test(resp);
-    if (/^HTTP\/\d(?:\.\d)?\s+200\b/i.test(statusLine) || (/^HTTP\/\d(?:\.\d)?\s+(400|401)\b/i.test(statusLine) && isOpenCodeResp)) {
+    const isCfOrOpenCode = /cf-ray|cloudflare|opencode/i.test(resp);
+    if (/^HTTP\/\d(?:\.\d)?\s+(200|301|302|307|308|403|404)\b/i.test(statusLine) && isCfOrOpenCode) {
       done({ ok: true, statusLine });
       return;
     }
@@ -391,7 +384,7 @@ class PublicProxyPool {
     return arr;
   }
 
-  async refill(batchSize = 200, targetClean = 4) {
+  async refill(batchSize = 200, targetClean = 8) {
     if (this._refillPromise) return this._refillPromise;
     this._refillPromise = (async () => {
       try {
@@ -429,7 +422,7 @@ class PublicProxyPool {
     return this._refillPromise;
   }
 
-  startBackgroundHarvester(targetPool = 4) {
+  startBackgroundHarvester(targetPool = 8) {
     if (this._harvestRunning) return;
     this._harvestRunning = true;
     const loop = async () => {

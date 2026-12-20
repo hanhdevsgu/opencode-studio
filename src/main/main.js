@@ -44,7 +44,7 @@ const {
   writeStudioSettings,
 } = require("./profileManager");
 const { WarpTunnelManager } = require("./warpTunnel");
-const { UrnetworkManager, LocalProxyRelay, probeHttpConnect } = require("./urnetwork");
+const { UrnetworkManager, LocalProxyRelay, probeHttpConnect, probeOpencodeCliQuota } = require("./urnetwork");
 const { PublicProxyPool, verifyProxyForOpenCode } = require("./publicProxyPool");
 const { PsiphonManager } = require("./psiphonTunnel");
 const { TorManager } = require("./torTunnel");
@@ -151,13 +151,22 @@ async function fetchProxyXoayUpstream(apiKey) {
   }
 }
 
-async function verifyAndAttachUpstream(url, label) {
+async function verifyAndAttachUpstream(url, label, { checkCliQuota = true } = {}) {
   if (!url) return false;
   const gate = await verifyProxyForOpenCode(url, 5000);
   if (!gate.ok) {
     pushLog(`[gate] rejected ${label} (${gate.reason})`);
     publicProxyPool.markBurned(url);
     return false;
+  }
+  if (checkCliQuota) {
+    const cliPath = resolveOpenCodeCliPath(settings.cliPathOverride);
+    const cliRes = await probeOpencodeCliQuota(url, cliPath, 12000);
+    if (!cliRes.ok) {
+      pushLog(`[gate] rejected ${label} (cli:${cliRes.reason})`);
+      publicProxyPool.markBurned(url);
+      return false;
+    }
   }
   activeBuiltInWarpUrl = url;
   localRelay.setUpstream(activeBuiltInWarpUrl);
@@ -177,7 +186,7 @@ async function performRotationByStrategy() {
     const startIdx = rotator.proxies.length;
     for (let i = 0; i < startIdx; i++) {
       const next = rotator.rotate();
-      if (await verifyAndAttachUpstream(next, `proxy -> ${maskProxyUrl(next)}`)) {
+      if (await verifyAndAttachUpstream(next, `proxy -> ${maskProxyUrl(next)}`, { checkCliQuota: false })) {
         broadcastProxyState();
         details.push(`proxy -> ${maskProxyUrl(next)}`);
         return details.join(" | ");
@@ -230,9 +239,26 @@ async function performRotationByStrategy() {
       }
     }
 
-    // Single bounded fallback pass when no proxyXoayKey IP is available:
-    // 1. Fast path: pop a pre-verified non-429 public proxy if ready.
-    if (publicProxyPool.cleanPool.length > 0) {
+    // 1. Fast path: Cloudflare WARP / 1.1.1.1 isolated WireProxy tunnel (up to 2 fresh identities).
+    if (warpTunnel.isAvailable()) {
+      for (let wTry = 0; wTry < 2; wTry++) {
+        const warpRes = await warpTunnel.rotate();
+        if (warpRes.ok && warpRes.httpUrl && (await verifyAndAttachUpstream(warpRes.httpUrl, `warp-1.1.1.1 -> ${warpRes.httpUrl}`))) {
+          await psiphon.stop();
+          details.push(`warp-1.1.1.1 -> ${warpRes.httpUrl}`);
+          return details.join(" | ");
+        }
+      }
+    }
+    const cliRes = await rotateWarp();
+    if (cliRes.installed && cliRes.ok && cliRes.proxyUrl && (await verifyAndAttachUpstream(cliRes.proxyUrl, `warp-cli -> ${cliRes.proxyUrl}`))) {
+      await psiphon.stop();
+      details.push(`warp-cli -> ${cliRes.proxyUrl}`);
+      return details.join(" | ");
+    }
+
+    // 2. Pop pre-verified reachable public proxies and test real CLI quota.
+    for (let pTry = 0; pTry < 6 && publicProxyPool.cleanPool.length > 0; pTry++) {
       const candidate = await publicProxyPool.popCleanProxy({ maxBatches: 1, verifyOnPop: true });
       if (candidate && (await verifyAndAttachUpstream(candidate, `proxy-pool -> ${maskProxyUrl(candidate)}`))) {
         await psiphon.stop();
@@ -241,26 +267,38 @@ async function performRotationByStrategy() {
       }
     }
 
-    // 2. Psiphon multi-region tunnel.
+    // 3. Psiphon multi-region tunnel.
     if (psiphon.isAvailable()) {
-      const psiRes = await psiphon.rotate({ maxAttempts: 4 });
-      if (psiRes.ok && (await verifyAndAttachUpstream(psiRes.httpUrl, `psiphon (${psiRes.region}) -> ${psiRes.exitIp}`))) {
-        details.push(`psiphon (${psiRes.region}) -> ${psiRes.exitIp}`);
+      for (let psTry = 0; psTry < 3; psTry++) {
+        const psiRes = await psiphon.rotate({ maxAttempts: 3 });
+        if (!psiRes.ok) {
+          pushLog(`[psiphon] fallback (${psiRes.reason})`);
+          break;
+        }
+        if (await verifyAndAttachUpstream(psiRes.httpUrl, `psiphon (${psiRes.region}) -> ${psiRes.exitIp}`)) {
+          details.push(`psiphon (${psiRes.region}) -> ${psiRes.exitIp}`);
+          return details.join(" | ");
+        }
+        psiphon.burnedIps.add(psiRes.exitIp);
+        await psiphon.stop();
+      }
+    }
+
+    // 4. Residential P2P path: URnetwork.
+    for (let urTry = 0; urTry < 3; urTry++) {
+      const urRes = await urnetwork.rotate({ maxAttempts: 4 });
+      if (!urRes.ok) {
+        pushLog(`[urnetwork] fallback (${urRes.reason})`);
+        break;
+      }
+      if (await verifyAndAttachUpstream(urRes.httpUrl, `urnetwork (${urRes.location}) -> ${maskProxyUrl(urRes.httpUrl)}`)) {
+        await psiphon.stop();
+        details.push(`urnetwork (${urRes.location}) -> ${maskProxyUrl(urRes.httpUrl)}`);
         return details.join(" | ");
       }
-      if (!psiRes.ok) pushLog(`[psiphon] fallback (${psiRes.reason})`);
     }
 
-    // 3. Residential P2P path: URnetwork.
-    const urRes = await urnetwork.rotate({ maxAttempts: 6 });
-    if (urRes.ok && (await verifyAndAttachUpstream(urRes.httpUrl, `urnetwork (${urRes.location}) -> ${maskProxyUrl(urRes.httpUrl)}`))) {
-      await psiphon.stop();
-      details.push(`urnetwork (${urRes.location}) -> ${maskProxyUrl(urRes.httpUrl)}`);
-      return details.join(" | ");
-    }
-    if (!urRes.ok) pushLog(`[urnetwork] fallback (${urRes.reason})`);
-
-    // 3b. Tor multi-circuit exit rotation (NEWNYM).
+    // 5. Tor multi-circuit exit rotation (NEWNYM).
     if (torTunnel.isAvailable()) {
       if (activeBuiltInWarpUrl && activeBuiltInWarpUrl.includes("127.0.0.1:19050") && torTunnel.currentIp) {
         torTunnel.markBurned(torTunnel.currentIp);
@@ -283,26 +321,13 @@ async function performRotationByStrategy() {
       if (torAttached) return details.join(" | ");
     }
 
-    // 4. Scan fresh HTTP/HTTPS/SOCKS5/SOCKS4 proxies in parallel.
-    const scanned = await publicProxyPool.popCleanProxy({ maxBatches: 2, verifyOnPop: true });
-    if (scanned && (await verifyAndAttachUpstream(scanned, `proxy-pool -> ${maskProxyUrl(scanned)}`))) {
-      await psiphon.stop();
-      details.push(`proxy-pool -> ${maskProxyUrl(scanned)}`);
-      return details.join(" | ");
-    }
-
-    // 5. Cloudflare WARP / 1.1.1.1 fallback.
-    const cliRes = await rotateWarp();
-    if (cliRes.installed && cliRes.ok && cliRes.proxyUrl && (await verifyAndAttachUpstream(cliRes.proxyUrl, `warp-cli -> ${cliRes.proxyUrl}`))) {
-      await psiphon.stop();
-      details.push(`warp-cli -> ${cliRes.proxyUrl}`);
-      return details.join(" | ");
-    }
-    if (warpTunnel.isAvailable()) {
-      const warpRes = await warpTunnel.rotate();
-      if (warpRes.ok && warpRes.httpUrl && (await verifyAndAttachUpstream(warpRes.httpUrl, `warp-1.1.1.1 -> ${warpRes.httpUrl}`))) {
+    // 6. Scan fresh HTTP/HTTPS/SOCKS5/SOCKS4 proxies in parallel.
+    for (let sTry = 0; sTry < 8; sTry++) {
+      const scanned = await publicProxyPool.popCleanProxy({ maxBatches: sTry === 0 ? 2 : 0, verifyOnPop: true });
+      if (!scanned) break;
+      if (await verifyAndAttachUpstream(scanned, `proxy-pool -> ${maskProxyUrl(scanned)}`)) {
         await psiphon.stop();
-        details.push(`warp-1.1.1.1 -> ${warpRes.httpUrl}`);
+        details.push(`proxy-pool -> ${maskProxyUrl(scanned)}`);
         return details.join(" | ");
       }
     }

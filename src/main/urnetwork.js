@@ -105,11 +105,25 @@ function probeHttpConnect(proxyUrl, targetHost = "opencode.ai:443", timeoutMs = 
 /**
  * Probe whether a proxy has unexhausted free-tier quota using opencode-cli --standalone.
  */
-function probeOpencodeCliQuota(proxyUrl, cliPath, timeoutMs = 8000) {
+async function probeOpencodeCliQuota(proxyUrl, cliPath, timeoutMs = 12000) {
   if (!cliPath || !fs.existsSync(cliPath)) {
-    return Promise.resolve({ ok: true, reason: "cli-probe-skipped" });
+    return { ok: true, reason: "cli-probe-skipped" };
   }
   const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "oc-probe-"));
+  let tempRelay = null;
+  let effectiveProxy = proxyUrl;
+  try {
+    if (/^socks/i.test(String(proxyUrl || ""))) {
+      tempRelay = new LocalProxyRelay(() => {});
+      effectiveProxy = await tempRelay.start(0);
+      tempRelay.setUpstream(proxyUrl);
+    }
+  } catch {
+    if (tempRelay) tempRelay.stop();
+    try { fs.rmSync(tmpDir, { recursive: true, force: true }); } catch {}
+    return { ok: false, reason: "probe-relay-failed" };
+  }
+
   return new Promise((resolve) => {
     let settled = false;
     let outBuf = "";
@@ -117,13 +131,17 @@ function probeOpencodeCliQuota(proxyUrl, cliPath, timeoutMs = 8000) {
 
     const child = spawn(
       cliPath,
-      ["run", "--standalone", "OK", "-m", "opencode/deepseek-v4.1-flash-free"],
+      ["run", "--standalone", "Reply with just OK", "-m", "opencode/deepseek-v4.1-flash-free"],
       {
         cwd: tmpDir,
         windowsHide: true,
         stdio: ["ignore", "pipe", "pipe"],
         env: {
           ...process.env,
+          HOME: tmpDir,
+          USERPROFILE: tmpDir,
+          APPDATA: tmpDir,
+          LOCALAPPDATA: tmpDir,
           XDG_DATA_HOME: tmpDir,
           XDG_CONFIG_HOME: tmpDir,
           XDG_STATE_HOME: tmpDir,
@@ -131,10 +149,10 @@ function probeOpencodeCliQuota(proxyUrl, cliPath, timeoutMs = 8000) {
           OPENCODE_DISABLE_PROJECT_CONFIG: "1",
           OPENCODE_DISABLE_AUTOUPDATE: "1",
           OPENCODE_DISABLE_CLAUDE_CODE: "1",
-          HTTP_PROXY: proxyUrl,
-          HTTPS_PROXY: proxyUrl,
-          http_proxy: proxyUrl,
-          https_proxy: proxyUrl,
+          HTTP_PROXY: effectiveProxy,
+          HTTPS_PROXY: effectiveProxy,
+          http_proxy: effectiveProxy,
+          https_proxy: effectiveProxy,
           NO_PROXY: "127.0.0.1,localhost",
         },
       }
@@ -148,6 +166,9 @@ function probeOpencodeCliQuota(proxyUrl, cliPath, timeoutMs = 8000) {
         child.kill("SIGKILL");
       } catch {
         // Ignore kill errors
+      }
+      if (tempRelay) {
+        try { tempRelay.stop(); } catch {}
       }
       try {
         fs.rmSync(tmpDir, { recursive: true, force: true });
@@ -163,8 +184,12 @@ function probeOpencodeCliQuota(proxyUrl, cliPath, timeoutMs = 8000) {
 
     const checkEarlyFail = () => {
       const combined = `${outBuf}\n${errBuf}`;
-      if (/Free usage limit reached|FreeUsageLimitError|ECONNREFUSED|connection was refused|retrying \(attempt/i.test(combined)) {
-        finish({ ok: false, reason: "free-limit-or-refused" });
+      if (/Free usage limit reached|FreeUsageLimitError|used today's free messages/i.test(combined)) {
+        finish({ ok: false, reason: "429-limit" });
+        return;
+      }
+      if (/ECONNREFUSED|connection was refused|retrying \(attempt/i.test(combined)) {
+        finish({ ok: false, reason: "proxy-connect-failed" });
       }
     };
 
@@ -183,7 +208,10 @@ function probeOpencodeCliQuota(proxyUrl, cliPath, timeoutMs = 8000) {
     });
 
     child.on("close", (code) => {
-      if (code === 0 && outBuf.trim().length > 0) {
+      const combined = `${outBuf}\n${errBuf}`;
+      if (/Free usage limit reached|FreeUsageLimitError|used today's free messages/i.test(combined)) {
+        finish({ ok: false, reason: "429-limit" });
+      } else if (code === 0 && outBuf.trim().length > 0) {
         finish({ ok: true, reason: "verified-ok" });
       } else {
         finish({ ok: false, reason: "probe-failed" });
@@ -933,4 +961,5 @@ module.exports = {
   buildUrnetworkProxyUrl,
   selectUrnetworkLocations,
   probeHttpConnect,
+  probeOpencodeCliQuota,
 };
