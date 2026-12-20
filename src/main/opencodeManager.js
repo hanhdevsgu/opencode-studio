@@ -62,12 +62,22 @@ function buildBasicAuthHeader(password) {
   };
 }
 
-/** Build an auto-auth URL compatible with ?auth_token (v2.66+) and #token (v2.6.4-). */
-function buildServerAuthUrl(baseUrl, authToken) {
+/** Build an auto-auth URL compatible with ?auth_token (v2.66+) and #token (v2.6.4-), plus optional ?session= deep-link. */
+function buildServerAuthUrl(baseUrl, authToken, sessionId = "") {
   const cleanBase = String(baseUrl || "").replace(/\/+$/, "");
-  if (!authToken) return cleanBase;
-  const encodedAuthToken = Buffer.from(`opencode:${authToken}`, "utf8").toString("base64url");
-  return `${cleanBase}/?auth_token=${encodeURIComponent(encodedAuthToken)}#token=${encodeURIComponent(authToken)}`;
+  const sid = String(sessionId || "").trim();
+  const params = [];
+  if (authToken) {
+    const encodedAuthToken = Buffer.from(`opencode:${authToken}`, "utf8").toString("base64url");
+    params.push(`auth_token=${encodeURIComponent(encodedAuthToken)}`);
+  }
+  if (sid) {
+    params.push(`session=${encodeURIComponent(sid)}`);
+  }
+  if (params.length === 0 && !authToken) return cleanBase;
+  const qs = params.length > 0 ? `/?${params.join("&")}` : "";
+  const hash = authToken ? `#token=${encodeURIComponent(authToken)}` : "";
+  return `${cleanBase}${qs}${hash}`;
 }
 
 async function probeApiInfo(port, password, timeoutMs = 600) {

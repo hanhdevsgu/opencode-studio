@@ -200,9 +200,7 @@ function pushLog(line) {
     if (logTs > 0 && lastRotationCompletedAt > 0 && logTs < lastRotationCompletedAt - 400) {
       return;
     }
-    if (rateLimitGuard.canTrigger()) {
-      void handleAutoRotateOnLimit(line);
-    }
+    void handleAutoRotateOnLimit(line);
   }
 }
 
@@ -810,9 +808,7 @@ async function handoffOverLimitSession(oldSessionId, sessionObj, port, auth) {
       signal: AbortSignal.timeout(8000),
     });
     pushLog(`[auto-rotate] handed off over-limit session ${oldSessionId} -> ${newId} -> HTTP ${pRes.status}`);
-    if (mainWindow && !mainWindow.isDestroyed()) {
-      mainWindow.webContents.send("studio:openSession", { sessionId: newId, title: newTitle });
-    }
+    emitOpenSession(newId, newTitle, port);
     return true;
   } catch (err) {
     pushLog(`[auto-rotate] session handoff error: ${err?.message || err}`);
@@ -844,23 +840,32 @@ async function continueSessionAfterRotate(triggerLine) {
   }
 }
 
+function emitOpenSession(sessionId, title = "", port = Number(settings.port) || 28900) {
+  if (!sessionId || !mainWindow || mainWindow.isDestroyed()) return;
+  const authToken = serverManager.authToken || "";
+  const url = buildServerAuthUrl(`http://127.0.0.1:${port}`, authToken, sessionId);
+  mainWindow.webContents.send("studio:openSession", { sessionId, title, url });
+}
+
 async function handleAutoRotateOnLimit(triggerLine) {
   const rawIncomingSid = String(triggerLine || "").match(/sessionID=(ses_[^\s"']+)/)?.[1] || "";
   if (rawIncomingSid && handedOffTargetMap.has(rawIncomingSid)) {
     const activeTargetSid = resolveSessionAlias(handedOffTargetMap, rawIncomingSid);
+    const port = Number(settings.port) || 28900;
+    const auth = readServerBasicAuthHeader();
     const lastAbort = retiredAbortThrottle.get(rawIncomingSid) || 0;
     if (Date.now() - lastAbort > 3000) {
       retiredAbortThrottle.set(rawIncomingSid, Date.now());
-      const port = Number(settings.port) || 28900;
-      const auth = readServerBasicAuthHeader();
       interruptSessionBestEffort(rawIncomingSid, port, auth);
       archiveRetiredSessionBestEffort(rawIncomingSid, "Session", port, auth);
-      if (mainWindow && !mainWindow.isDestroyed() && activeTargetSid) {
-        mainWindow.webContents.send("studio:openSession", { sessionId: activeTargetSid, title: "" });
-      }
-      pushLog(`[auto-rotate] ignored & interrupted retired session ${rawIncomingSid} -> ${activeTargetSid}`);
     }
-    return;
+    if (activeTargetSid && isSessionLikelyCapped(OPENCODE_DB_PATH, activeTargetSid)) {
+      triggerLine = `sessionID=${activeTargetSid} Free usage limit reached`;
+    } else {
+      if (activeTargetSid) emitOpenSession(activeTargetSid, "", port);
+      pushLog(`[auto-rotate] ignored & interrupted retired session ${rawIncomingSid} -> ${activeTargetSid}`);
+      return;
+    }
   }
   if (!rateLimitGuard.canTrigger()) return;
   rateLimitGuard.markStart();

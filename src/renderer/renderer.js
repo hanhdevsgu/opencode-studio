@@ -39,6 +39,7 @@ const chkAgentsQuick = document.getElementById("chkAgentsQuick");
 const agentsToggleLabel = document.getElementById("agentsToggleLabel");
 
 let currentServerUrl = "http://127.0.0.1:28900";
+let loadedBaseServerUrl = "";
 let loadedWebviewUrl = "";
 let activeMediaMode = "none"; // "youtube" | "local" | "none"
 let hasSeparateAudio = false;
@@ -682,7 +683,8 @@ function renderServerStatus(st) {
   if (st.status === "running") {
     webviewPlaceholder.classList.add("hidden");
     webview.classList.remove("hidden");
-    if (loadedWebviewUrl !== currentServerUrl) {
+    if (loadedBaseServerUrl !== currentServerUrl || !loadedWebviewUrl) {
+      loadedBaseServerUrl = currentServerUrl;
       loadedWebviewUrl = currentServerUrl;
       webview.src = currentServerUrl;
     }
@@ -713,6 +715,7 @@ async function applyAgentsToggle(enabled, restart = true) {
       ? "Đang BẬT (ô trống)"
       : "Auto JB đang TẮT (giữ nháp)";
   if (restart && res.restarted) {
+    loadedBaseServerUrl = "";
     loadedWebviewUrl = "";
   }
 }
@@ -818,6 +821,7 @@ document.getElementById("btnResetApp").addEventListener("click", async () => {
   lblVideoTime.textContent = "00:00 / 00:00";
   rngVideoSeek.value = "0";
   videoProgressText.textContent = "Đã reset sạch về mặc định.";
+  loadedBaseServerUrl = "";
   loadedWebviewUrl = "";
 
   const res = await window.studioApi.resetApp();
@@ -837,62 +841,66 @@ window.studioApi.onAutoRotated(() => {
   pendingAutoRetryAfterRotate = false;
 });
 let openSessionRetryTimer = null;
+let lastOpenedSessionId = "";
+let lastOpenedSessionAt = 0;
+
+function buildSessionTargetUrl(baseUrl, sessionId) {
+  try {
+    const parsed = new URL(baseUrl || currentServerUrl || "http://127.0.0.1:28900");
+    parsed.searchParams.set("session", String(sessionId));
+    return parsed.toString();
+  } catch {
+    const clean = String(baseUrl || currentServerUrl || "http://127.0.0.1:28900").replace(/\/+$/, "");
+    return `${clean}/?session=${encodeURIComponent(String(sessionId))}`;
+  }
+}
+
 window.studioApi.onOpenSession((payload) => {
   if (!payload || !payload.sessionId) return;
   if (openSessionRetryTimer) {
     clearTimeout(openSessionRetryTimer);
     openSessionRetryTimer = null;
   }
-  const sid = JSON.stringify(String(payload.sessionId));
-  let attempts = 0;
-  let routePushed = false;
-  const tryOpen = () => {
-    attempts += 1;
+  const sidRaw = String(payload.sessionId).trim();
+  if (!sidRaw) return;
+  const now = Date.now();
+  if (lastOpenedSessionId === sidRaw && now - lastOpenedSessionAt < 5000) {
+    return;
+  }
+  const sidLiteral = JSON.stringify(sidRaw);
+  const targetUrl = typeof payload.url === "string" && payload.url.includes(`session=${encodeURIComponent(sidRaw)}`)
+    ? payload.url
+    : buildSessionTargetUrl(currentServerUrl, sidRaw);
+
+  openSessionRetryTimer = setTimeout(() => {
+    openSessionRetryTimer = null;
     webview
       .executeJavaScript(`
         (() => {
-          const sid = ${sid};
-          if (location.pathname && location.pathname.includes(sid)) {
-            return true;
+          const sid = ${sidLiteral};
+          const params = new URLSearchParams(location.search || "");
+          if (params.get("session") === sid || (location.pathname && location.pathname.includes(sid))) {
+            return "already";
           }
           const exact =
             document.querySelector('a[href*="' + sid + '"]') ||
             document.querySelector('[data-session-id="' + sid + '"]');
           if (exact && typeof exact.click === "function") {
             exact.click();
-            return true;
+            return "clicked";
           }
-          if (!${routePushed}) {
-            const templateLink = document.querySelector('a[href*="ses_"]');
-            const baseHref = templateLink ? templateLink.getAttribute("href") : location.pathname;
-            if (baseHref && /ses_[A-Za-z0-9]+/.test(baseHref)) {
-              const nextHref = baseHref.replace(/ses_[A-Za-z0-9]+/, sid);
-              try {
-                window.history.pushState({}, "", nextHref);
-                window.dispatchEvent(new PopStateEvent("popstate"));
-              } catch {}
-              return "pushed";
-            }
-          }
-          return false;
+          return "reload";
         })()
       `)
+      .catch(() => "reload")
       .then((res) => {
-        if (res === true) return;
-        if (res === "pushed") routePushed = true;
-        if (attempts < 12 && !openSessionRetryTimer) {
-          openSessionRetryTimer = setTimeout(() => {
-            openSessionRetryTimer = null;
-            tryOpen();
-          }, 350);
-        }
-      })
-      .catch(() => {});
-  };
-  openSessionRetryTimer = setTimeout(() => {
-    openSessionRetryTimer = null;
-    tryOpen();
-  }, 400);
+        lastOpenedSessionId = sidRaw;
+        lastOpenedSessionAt = Date.now();
+        if (res === "already" || res === "clicked") return;
+        loadedWebviewUrl = targetUrl;
+        webview.src = targetUrl;
+      });
+  }, 250);
 });
 
 function applyVideoEnabledState(enabled, persist = true) {

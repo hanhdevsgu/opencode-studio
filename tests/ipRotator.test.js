@@ -597,3 +597,36 @@ test("checkPublicIp reports waiting-clean-route when relay blocks DIRECT with 50
     await new Promise((resolve) => mockRelay.close(resolve));
   }
 });
+
+test("buildServerAuthUrl preserves ?session= deep-link and renderer builds Rune ?session= target URLs", () => {
+  const fs = require("node:fs");
+  const path = require("node:path");
+  const vm = require("node:vm");
+  const { buildServerAuthUrl } = require("../src/main/opencodeManager");
+  const { isMeaningfulUserText } = require("../src/main/sessionHandoff");
+
+  const withSid = buildServerAuthUrl("http://127.0.0.1:28900/", "pw-1", "ses_target123");
+  const parsed = new URL(withSid);
+  assert.equal(parsed.searchParams.get("session"), "ses_target123");
+  assert.ok(parsed.searchParams.get("auth_token"));
+  assert.equal(parsed.hash, "#token=pw-1");
+
+  const noPwWithSid = buildServerAuthUrl("http://127.0.0.1:28900/", "", "ses_target123");
+  assert.equal(noPwWithSid, "http://127.0.0.1:28900/?session=ses_target123");
+
+  assert.equal(isMeaningfulUserText("tiept uc"), false);
+  assert.equal(isMeaningfulUserText("tiếp tục đi"), false);
+
+  const src = fs.readFileSync(path.join(__dirname, "..", "src", "renderer", "renderer.js"), "utf8");
+  const fnMatch = src.match(/function buildSessionTargetUrl\([\s\S]*?\n\}/);
+  assert.ok(fnMatch, "buildSessionTargetUrl helper missing in renderer.js");
+  assert.ok(src.includes("loadedBaseServerUrl !== currentServerUrl"), "renderServerStatus must track loadedBaseServerUrl separately");
+
+  const ctx = vm.createContext({ URL, currentServerUrl: "http://127.0.0.1:28900/?auth_token=abc#token=xyz" });
+  vm.runInContext(fnMatch[0], ctx);
+  const built = ctx.buildSessionTargetUrl("http://127.0.0.1:28900/?auth_token=abc#token=xyz", "ses_next99");
+  const u = new URL(built);
+  assert.equal(u.searchParams.get("session"), "ses_next99");
+  assert.equal(u.searchParams.get("auth_token"), "abc");
+  assert.equal(u.hash, "#token=xyz");
+});

@@ -2,7 +2,7 @@ const fs = require("node:fs");
 const path = require("node:path");
 const { DatabaseSync } = require("node:sqlite");
 
-const BOILERPLATE_USER_RE = /^(?:tiep\s*tuc(?:\s+di|\s+đi)?|hi|hello|alo|ok|continue|next|test)$/i;
+const BOILERPLATE_USER_RE = /^(?:(?:tiep|tiếp)\s*t[uụ]c(?:\s+[a-z\u00C0-\u024F]{1,4})?|tiept\s*uc(?:\s+[a-z]{1,4})?|hi|hello|alo|ok|continue|next|test)$/i;
 
 /**
  * Load persisted oldSessionId -> newSessionId handoff mappings from disk.
