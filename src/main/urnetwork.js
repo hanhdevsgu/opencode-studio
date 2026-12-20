@@ -86,7 +86,10 @@ function probeHttpConnect(proxyUrl, targetHost = "opencode.ai:443", timeoutMs = 
     });
 
     req.on("connect", (res, socket) => {
-      socket.destroy();
+      if (socket) {
+        socket.on("error", () => {});
+        socket.destroy();
+      }
       finish(res.statusCode === 200);
     });
     req.on("response", (res) => {
@@ -570,17 +573,47 @@ class LocalProxyRelay {
 
   trackSocket(sock) {
     if (!sock) return;
+    if (typeof sock.listenerCount === "function" && sock.listenerCount("error") === 0) {
+      sock.on("error", () => {});
+    }
     this.activeSockets.add(sock);
     sock.once("close", () => this.activeSockets.delete(sock));
   }
 
+  destroySocket(sock) {
+    if (!sock || sock.destroyed) return;
+    try {
+      sock.destroy();
+    } catch {
+      // Ignore destroy errors
+    }
+  }
+
+  isOpenCodeTarget(target) {
+    return /(?:^|\.)(?:opencode\.ai|models\.dev)(?::\d+)?$/i.test(String(target || "").trim());
+  }
+
+  bridgeTunnel(clientSocket, upSocket, head, extra, onData) {
+    if (!clientSocket || !upSocket || clientSocket.destroyed || upSocket.destroyed) {
+      this.destroySocket(clientSocket);
+      this.destroySocket(upSocket);
+      return false;
+    }
+    upSocket.setTimeout(0);
+    clientSocket.write("HTTP/1.1 200 Connection Established\r\n\r\n");
+    if (head && head.length && !upSocket.destroyed) upSocket.write(head);
+    if (extra && extra.length && !clientSocket.destroyed) {
+      if (onData) onData();
+      clientSocket.write(extra);
+    }
+    upSocket.pipe(clientSocket);
+    clientSocket.pipe(upSocket);
+    return true;
+  }
+
   dropActiveTunnels() {
     for (const sock of this.activeSockets) {
-      try {
-        sock.destroy();
-      } catch {
-        // Ignore destroy errors
-      }
+      this.destroySocket(sock);
     }
     this.activeSockets.clear();
   }
@@ -621,69 +654,97 @@ class LocalProxyRelay {
 
     const net = require("net");
     this.server = http.createServer((req, res) => {
+      let reqOpts;
       if (this.upstream) {
         const headers = { ...req.headers };
         if (this.upstream.auth) headers["Proxy-Authorization"] = this.upstream.auth;
-        const upReq = http.request(
-          {
-            host: this.upstream.host,
-            port: this.upstream.port,
-            method: req.method,
-            path: req.url,
-            headers,
-          },
-          (upRes) => {
-            res.writeHead(upRes.statusCode || 502, upRes.headers);
-            upRes.pipe(res);
-          }
-        );
-        upReq.on("error", (err) => {
-          if (!res.headersSent) res.writeHead(502);
-          res.end(err.message);
-        });
-        req.pipe(upReq);
-        return;
-      }
-
-      let target;
-      try {
-        target = new URL(req.url);
-      } catch {
-        res.writeHead(400);
-        res.end("Bad URL");
-        return;
-      }
-      const headers = { ...req.headers };
-      delete headers["proxy-connection"];
-      const upReq = http.request(
-        {
+        reqOpts = {
+          host: this.upstream.host,
+          port: this.upstream.port,
+          method: req.method,
+          path: req.url,
+          headers,
+        };
+      } else {
+        let target;
+        try {
+          target = new URL(req.url);
+        } catch {
+          if (!res.headersSent && !res.destroyed) res.writeHead(400);
+          if (!res.destroyed && !res.writableEnded) res.end("Bad URL");
+          return;
+        }
+        const headers = { ...req.headers };
+        delete headers["proxy-connection"];
+        reqOpts = {
           host: target.hostname,
           port: Number(target.port || 80),
           method: req.method,
           path: `${target.pathname}${target.search}`,
           headers,
-        },
-        (upRes) => {
+        };
+      }
+
+      const upReq = http.request(reqOpts, (upRes) => {
+        upRes.on("error", () => this.destroySocket(res));
+        if (!res.headersSent && !res.destroyed) {
           res.writeHead(upRes.statusCode || 502, upRes.headers);
-          upRes.pipe(res);
         }
-      );
+        upRes.pipe(res);
+      });
+      const abortUp = () => {
+        try { upReq.destroy(); } catch {}
+      };
+      req.on("error", abortUp);
+      res.on("error", abortUp);
+      res.on("close", () => {
+        if (!res.writableEnded) abortUp();
+      });
       upReq.on("error", (err) => {
-        if (!res.headersSent) res.writeHead(502);
-        res.end(err.message);
+        if (!res.destroyed && !res.writableEnded) {
+          if (!res.headersSent) res.writeHead(502);
+          res.end(err.message);
+        }
       });
       req.pipe(upReq);
     });
 
+    this.server.on("clientError", (_err, socket) => this.destroySocket(socket));
+
     this.server.on("connect", (req, clientSocket, head) => {
       const target = String(req.url || "");
+      let peerSocket = null;
+      let clientAborted = false;
+      const cleanupBoth = () => {
+        this.destroySocket(clientSocket);
+        this.destroySocket(peerSocket);
+      };
+      clientSocket.on("error", () => {
+        clientAborted = true;
+        cleanupBoth();
+      });
+      clientSocket.on("close", () => {
+        clientAborted = true;
+        this.destroySocket(peerSocket);
+      });
       this.trackSocket(clientSocket);
       this.onLog(`[relay] CONNECT ${target} -> ${this.upstream ? `${this.upstream.protocol}://${this.upstream.host}:${this.upstream.port}` : "DIRECT"}`);
+
+      const reportDead = (handshakeFailed, tunnelUpstream) => {
+        if (clientAborted || this.upstream !== tunnelUpstream) return;
+        if (handshakeFailed || this.isOpenCodeTarget(target)) {
+          this.onLog("[relay] upstream-dead");
+        } else {
+          this.onLog(`[relay] target-reset ${target}`);
+        }
+      };
+
       if (this.upstream && this.upstream.protocol === "socks5") {
         const [destHost, destPortStr] = target.split(":");
         const destPort = Number(destPortStr || 443);
         const tunnelUpstream = this.upstream;
         const upSocket = net.connect(tunnelUpstream.port, tunnelUpstream.host);
+        peerSocket = upSocket;
         this.trackSocket(upSocket);
         upSocket.setTimeout(12000);
         let stage = "greeting";
@@ -718,10 +779,9 @@ class LocalProxyRelay {
             if (buf.length < 2) return;
             const method = buf[1];
             buf = buf.slice(2);
-            if (buf[0] === 0xff || method === 0xff) {
-              this.onLog("[relay] upstream-dead");
-              clientSocket.destroy();
-              upSocket.destroy();
+            if (method === 0xff) {
+              reportDead(true, tunnelUpstream);
+              cleanupBoth();
               return;
             }
             if (method === 0x02) {
@@ -744,9 +804,8 @@ class LocalProxyRelay {
             const ok = buf[1] === 0x00;
             buf = buf.slice(2);
             if (!ok) {
-              this.onLog("[relay] upstream-dead");
-              clientSocket.destroy();
-              upSocket.destroy();
+              reportDead(true, tunnelUpstream);
+              cleanupBoth();
               return;
             }
             stage = "connect";
@@ -757,39 +816,29 @@ class LocalProxyRelay {
             const need = atyp === 1 ? 10 : atyp === 4 ? 22 : buf.length >= 5 ? 7 + buf[4] : 999;
             if (buf.length < need) return;
             if (buf[1] !== 0x00) {
-              this.onLog("[relay] upstream-dead");
-              clientSocket.write("HTTP/1.1 502 Upstream Error\r\n\r\n");
-              clientSocket.destroy();
-              upSocket.destroy();
+              reportDead(false, tunnelUpstream);
+              if (!clientSocket.destroyed) clientSocket.write("HTTP/1.1 502 Upstream Error\r\n\r\n");
+              cleanupBoth();
               return;
             }
             const extra = buf.slice(need);
             stage = "tunnel";
-            upSocket.setTimeout(0);
-            clientSocket.write("HTTP/1.1 200 Connection Established\r\n\r\n");
-            if (head && head.length) upSocket.write(head);
-            if (extra.length) {
-              gotBytes = true;
-              clientSocket.write(extra);
-            }
-            upSocket.pipe(clientSocket);
-            clientSocket.pipe(upSocket);
+            this.bridgeTunnel(clientSocket, upSocket, head, extra, () => { gotBytes = true; });
           }
         });
 
         upSocket.on("error", () => {
-          if (!gotBytes && this.upstream === tunnelUpstream) this.onLog("[relay] upstream-dead");
-          clientSocket.destroy();
+          if (!gotBytes) reportDead(stage !== "tunnel", tunnelUpstream);
+          this.destroySocket(clientSocket);
         });
         upSocket.on("timeout", () => {
-          if (!gotBytes && this.upstream === tunnelUpstream) this.onLog("[relay] upstream-dead");
-          clientSocket.destroy();
-          upSocket.destroy();
+          if (!gotBytes) reportDead(stage !== "tunnel", tunnelUpstream);
+          cleanupBoth();
         });
         upSocket.on("close", (hadError) => {
-          if ((hadError || !gotBytes) && this.upstream === tunnelUpstream) this.onLog("[relay] upstream-dead");
+          if (hadError || !gotBytes) reportDead(stage !== "tunnel", tunnelUpstream);
+          this.destroySocket(clientSocket);
         });
-        clientSocket.on("error", () => upSocket.destroy());
         return;
       }
 
@@ -798,6 +847,7 @@ class LocalProxyRelay {
         const destPort = Number(destPortStr || 443);
         const tunnelUpstream = this.upstream;
         const upSocket = net.connect(tunnelUpstream.port, tunnelUpstream.host);
+        peerSocket = upSocket;
         this.trackSocket(upSocket);
         upSocket.setTimeout(12000);
         let stage = "connect";
@@ -828,89 +878,88 @@ class LocalProxyRelay {
           buf = Buffer.concat([buf, chunk]);
           if (buf.length < 8) return;
           if (buf[1] !== 0x5a) {
-            this.onLog("[relay] upstream-dead");
-            clientSocket.write("HTTP/1.1 502 Upstream Error\r\n\r\n");
-            clientSocket.destroy();
-            upSocket.destroy();
+            reportDead(false, tunnelUpstream);
+            if (!clientSocket.destroyed) clientSocket.write("HTTP/1.1 502 Upstream Error\r\n\r\n");
+            cleanupBoth();
             return;
           }
           const extra = buf.slice(8);
           stage = "tunnel";
-          upSocket.setTimeout(0);
-          clientSocket.write("HTTP/1.1 200 Connection Established\r\n\r\n");
-          if (head && head.length) upSocket.write(head);
-          if (extra.length) {
-            gotBytes = true;
-            clientSocket.write(extra);
-          }
-          upSocket.pipe(clientSocket);
-          clientSocket.pipe(upSocket);
+          this.bridgeTunnel(clientSocket, upSocket, head, extra, () => { gotBytes = true; });
         });
 
         upSocket.on("error", () => {
-          if (!gotBytes && this.upstream === tunnelUpstream) this.onLog("[relay] upstream-dead");
-          clientSocket.destroy();
+          if (!gotBytes) reportDead(stage !== "tunnel", tunnelUpstream);
+          this.destroySocket(clientSocket);
         });
         upSocket.on("timeout", () => {
-          if (!gotBytes && this.upstream === tunnelUpstream) this.onLog("[relay] upstream-dead");
-          clientSocket.destroy();
-          upSocket.destroy();
+          if (!gotBytes) reportDead(stage !== "tunnel", tunnelUpstream);
+          cleanupBoth();
         });
         upSocket.on("close", (hadError) => {
-          if ((hadError || !gotBytes) && this.upstream === tunnelUpstream) this.onLog("[relay] upstream-dead");
+          if (hadError || !gotBytes) reportDead(stage !== "tunnel", tunnelUpstream);
+          this.destroySocket(clientSocket);
         });
-        clientSocket.on("error", () => upSocket.destroy());
         return;
       }
 
       if (this.upstream) {
+        const tunnelUpstream = this.upstream;
         const headers = { Host: target };
-        if (this.upstream.auth) headers["Proxy-Authorization"] = this.upstream.auth;
+        if (tunnelUpstream.auth) headers["Proxy-Authorization"] = tunnelUpstream.auth;
+        let connected = false;
         const upReq = http.request({
-          host: this.upstream.host,
-          port: this.upstream.port,
+          host: tunnelUpstream.host,
+          port: tunnelUpstream.port,
           method: "CONNECT",
           path: target,
           headers,
+          timeout: 15000,
         });
         upReq.on("connect", (upRes, upSocket, upHead) => {
+          upReq.setTimeout(0);
+          peerSocket = upSocket;
           this.trackSocket(upSocket);
           if (upRes.statusCode === 200) {
+            connected = true;
             let gotBytes = Boolean(upHead && upHead.length);
-            const tunnelUpstream = this.upstream;
             upSocket.on("data", () => {
               gotBytes = true;
             });
             upSocket.on("error", () => {
-              if (!gotBytes && this.upstream === tunnelUpstream) {
-                this.onLog("[relay] upstream-dead");
-              }
+              if (!gotBytes) reportDead(false, tunnelUpstream);
+              this.destroySocket(clientSocket);
             });
             upSocket.on("close", (hadError) => {
-              if ((hadError || !gotBytes) && this.upstream === tunnelUpstream) {
-                this.onLog("[relay] upstream-dead");
-              }
+              if (hadError || !gotBytes) reportDead(false, tunnelUpstream);
+              this.destroySocket(clientSocket);
             });
-            clientSocket.write("HTTP/1.1 200 Connection Established\r\n\r\n");
-            if (head && head.length) upSocket.write(head);
-            if (upHead && upHead.length) clientSocket.write(upHead);
-            upSocket.pipe(clientSocket);
-            clientSocket.pipe(upSocket);
+            this.bridgeTunnel(clientSocket, upSocket, head, upHead, () => { gotBytes = true; });
           } else {
-            this.onLog("[relay] upstream-dead");
-            clientSocket.write(`HTTP/1.1 ${upRes.statusCode} Upstream Error\r\n\r\n`);
-            clientSocket.destroy();
-            upSocket.destroy();
+            reportDead(upRes.statusCode === 407 || upRes.statusCode >= 500, tunnelUpstream);
+            if (!clientSocket.destroyed) {
+              clientSocket.write(`HTTP/1.1 ${upRes.statusCode} Upstream Error\r\n\r\n`);
+            }
+            cleanupBoth();
           }
         });
         upReq.on("response", (upRes) => {
-          this.onLog("[relay] upstream-dead");
-          clientSocket.write(`HTTP/1.1 ${upRes.statusCode || 502} Upstream Error\r\n\r\n`);
-          clientSocket.destroy();
+          reportDead(true, tunnelUpstream);
+          if (!clientSocket.destroyed) {
+            clientSocket.write(`HTTP/1.1 ${upRes.statusCode || 502} Upstream Error\r\n\r\n`);
+          }
+          this.destroySocket(clientSocket);
+        });
+        upReq.on("timeout", () => {
+          if (!connected) {
+            reportDead(true, tunnelUpstream);
+            try { upReq.destroy(); } catch {}
+            this.destroySocket(clientSocket);
+          }
         });
         upReq.on("error", () => {
-          this.onLog("[relay] upstream-dead");
-          clientSocket.destroy();
+          if (!connected) reportDead(true, tunnelUpstream);
+          this.destroySocket(clientSocket);
         });
         upReq.end();
         return;
@@ -919,19 +968,22 @@ class LocalProxyRelay {
       const [host, portStr] = target.split(":");
       const port = Number(portStr || 443);
       const directSocket = net.connect(port, host, () => {
-        this.trackSocket(directSocket);
-        clientSocket.write("HTTP/1.1 200 Connection Established\r\n\r\n");
-        if (head && head.length) directSocket.write(head);
-        directSocket.pipe(clientSocket);
-        clientSocket.pipe(directSocket);
+        this.bridgeTunnel(clientSocket, directSocket, head, null, null);
       });
-      directSocket.on("error", () => clientSocket.destroy());
-      clientSocket.on("error", () => directSocket.destroy());
+      peerSocket = directSocket;
+      this.trackSocket(directSocket);
+      directSocket.on("error", () => this.destroySocket(clientSocket));
+      directSocket.on("close", () => this.destroySocket(clientSocket));
     });
 
     await new Promise((resolve, reject) => {
-      this.server.once("error", reject);
+      const onStartupError = (err) => reject(err);
+      this.server.once("error", onStartupError);
       this.server.listen(preferredPort, "127.0.0.1", () => {
+        this.server.removeListener("error", onStartupError);
+        this.server.on("error", (err) => {
+          this.onLog(`[relay] server error: ${err.message}`);
+        });
         this.port = this.server.address().port;
         resolve();
       });

@@ -267,7 +267,10 @@ function probeHttpProxyForOpenCode(proxyUrl, timeoutMs = 4500) {
 
     req.on("connect", (res, sock) => {
       if (res.statusCode !== 200) {
-        try { sock.destroy(); } catch {}
+        if (sock) {
+          sock.on("error", () => {});
+          try { sock.destroy(); } catch {}
+        }
         finish({ ok: false, reason: `connect-${res.statusCode}` });
         return;
       }

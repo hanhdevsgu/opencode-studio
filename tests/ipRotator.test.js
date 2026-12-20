@@ -220,3 +220,50 @@ test("checkGitAutoUpdate safely skips non-git directories", async () => {
   assert.equal(res.updated, false);
   assert.equal(res.reason, "not-a-git-repo");
 });
+
+test("LocalProxyRelay handles abrupt client reset over HTTP CONNECT without uncaught ECONNRESET or false limit trigger", async () => {
+  const http = require("node:http");
+  const net = require("node:net");
+  const upstreamSockets = [];
+  const upstreamServer = http.createServer();
+  upstreamServer.on("connect", (_req, upSock) => {
+    upstreamSockets.push(upSock);
+    upSock.on("error", () => {});
+    upSock.write("HTTP/1.1 200 Connection Established\r\n\r\n");
+  });
+  await new Promise((resolve) => upstreamServer.listen(0, "127.0.0.1", resolve));
+  const upPort = upstreamServer.address().port;
+
+  const logs = [];
+  const relay = new LocalProxyRelay((line) => logs.push(line));
+  assert.equal(relay.isOpenCodeTarget("opencode.ai:443"), true);
+  assert.equal(relay.isOpenCodeTarget("ctsv.sgu.edu.vn:443"), false);
+
+  try {
+    const relayUrl = await relay.start(0);
+    relay.setUpstream(`http://127.0.0.1:${upPort}`);
+    const relayPort = Number(new URL(relayUrl).port);
+
+    await new Promise((resolve, reject) => {
+      const sock = net.connect(relayPort, "127.0.0.1", () => {
+        sock.write("CONNECT ctsv.sgu.edu.vn:443 HTTP/1.1\r\nHost: ctsv.sgu.edu.vn:443\r\n\r\n");
+      });
+      sock.once("data", (buf) => {
+        if (!buf.toString("utf8").includes("200 Connection Established")) {
+          return reject(new Error(`unexpected relay response: ${buf.toString("utf8")}`));
+        }
+        sock.resetAndDestroy ? sock.resetAndDestroy() : sock.destroy();
+        setTimeout(resolve, 60);
+      });
+      sock.on("error", reject);
+    });
+
+    assert.equal(logs.some((line) => line.includes("[relay] upstream-dead")), false);
+  } finally {
+    for (const s of upstreamSockets) {
+      try { s.destroy(); } catch {}
+    }
+    relay.stop();
+    await new Promise((resolve) => upstreamServer.close(resolve));
+  }
+});

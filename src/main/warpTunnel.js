@@ -100,19 +100,27 @@ function waitForTcp(host, port, timeoutMs = 8000) {
   const deadline = Date.now() + timeoutMs;
   return new Promise((resolve) => {
     const attempt = () => {
-      const s = net.createConnection({ host, port });
-      s.once("connect", () => {
-        s.destroy();
-        resolve(true);
-      });
-      s.once("error", () => {
+      let done = false;
+      const retryOrFail = () => {
+        if (done) return;
+        done = true;
         s.destroy();
         if (Date.now() >= deadline) {
           resolve(false);
           return;
         }
         setTimeout(attempt, 200);
+      };
+      const s = net.createConnection({ host, port });
+      s.setTimeout(1500);
+      s.once("connect", () => {
+        if (done) return;
+        done = true;
+        s.destroy();
+        resolve(true);
       });
+      s.once("timeout", retryOrFail);
+      s.once("error", retryOrFail);
     };
     attempt();
   });

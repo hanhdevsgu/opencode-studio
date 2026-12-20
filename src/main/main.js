@@ -7,6 +7,25 @@ const { pathToFileURL } = require("node:url");
 const gotSingleInstanceLock = app.requestSingleInstanceLock();
 if (!gotSingleInstanceLock) {
   app.quit();
+} else {
+  process.on("uncaughtException", (err) => {
+    const msg = err?.stack || err?.message || String(err);
+    console.error("[studio] uncaughtException:", msg);
+    try {
+      if (typeof pushLog === "function") pushLog(`[studio] caught error: ${err?.message || msg}`);
+    } catch {
+      // ignore logging error
+    }
+  });
+  process.on("unhandledRejection", (reason) => {
+    const msg = reason?.stack || reason?.message || String(reason);
+    console.error("[studio] unhandledRejection:", msg);
+    try {
+      if (typeof pushLog === "function") pushLog(`[studio] async rejection: ${reason?.message || msg}`);
+    } catch {
+      // ignore logging error
+    }
+  });
 }
 const { extractYouTubeVideoId, resolveYouTubeStreamUrls } = require("./youtubeHelper");
 const { fetchTokenStats, IpTokenTracker } = require("./tokenStats");
@@ -153,7 +172,13 @@ async function fetchProxyXoayUpstream(apiKey) {
 
 async function verifyAndAttachUpstream(url, label, { checkCliQuota = true } = {}) {
   if (!url) return false;
-  const gate = await verifyProxyForOpenCode(url, 5000);
+  let gate = await verifyProxyForOpenCode(url, 6000);
+  const isLoopback = /^http:\/\/127\.0\.0\.1:/i.test(String(url));
+  const retryableReason = /connect-timeout|tls-timeout|tls-error|empty-tls|connect-error/i.test(gate.reason || "");
+  if (!gate.ok && isLoopback && retryableReason && !appQuitting) {
+    await new Promise((r) => setTimeout(r, 1000));
+    gate = await verifyProxyForOpenCode(url, 6000);
+  }
   if (!gate.ok) {
     pushLog(`[gate] rejected ${label} (${gate.reason})`);
     publicProxyPool.markBurned(url);
