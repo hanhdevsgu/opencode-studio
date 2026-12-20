@@ -428,3 +428,17 @@ test("mergeStudioSettings preserves proxiesRaw, port, and autoRotateSeconds acro
   assert.equal(explicitClear.settings.port, 28900);
   assert.deepEqual(explicitClear.parsed.valid, []);
 });
+
+test("resolveSessionAlias resolves handoff chains and breaks cycles safely", () => {
+  const { resolveSessionAlias } = require("../src/main/ipRotator");
+  const aliases = new Map([
+    ["ses_old", "ses_mid"],
+    ["ses_mid", "ses_cur"],
+  ]);
+  assert.equal(resolveSessionAlias(aliases, "ses_old"), "ses_cur");
+  assert.equal(resolveSessionAlias(aliases, "ses_other"), "ses_other");
+
+  aliases.set("ses_cycle_a", "ses_cycle_b");
+  aliases.set("ses_cycle_b", "ses_cycle_a");
+  assert.equal(resolveSessionAlias(aliases, "ses_cycle_a"), "ses_cycle_a");
+});

@@ -338,11 +338,23 @@ function mergeStudioSettings(currentSettings = {}, patch = {}) {
   };
 }
 
+function resolveSessionAlias(aliasMap, sessionId) {
+  if (!(aliasMap instanceof Map)) return String(sessionId || "");
+  let cur = String(sessionId || "");
+  const visited = new Set();
+  while (cur && aliasMap.has(cur) && !visited.has(cur)) {
+    visited.add(cur);
+    cur = String(aliasMap.get(cur) || "");
+  }
+  return cur;
+}
+
 module.exports = {
   ProxyRotator,
   AutoRotateGuard,
   isRateLimitLogLine,
   mergeStudioSettings,
+  resolveSessionAlias,
   parseProxyList,
   maskProxyUrl,
   probeProxyTcp,

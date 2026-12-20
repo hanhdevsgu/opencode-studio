@@ -836,34 +836,45 @@ window.studioApi.onStreamReady((payload) => {
 window.studioApi.onAutoRotated(() => {
   pendingAutoRetryAfterRotate = false;
 });
+let openSessionRetryTimer = null;
 window.studioApi.onOpenSession((payload) => {
   if (!payload || !payload.sessionId) return;
+  if (openSessionRetryTimer) {
+    clearTimeout(openSessionRetryTimer);
+    openSessionRetryTimer = null;
+  }
   const sid = JSON.stringify(String(payload.sessionId));
-  const title = JSON.stringify(String(payload.title || ""));
-  setTimeout(() => {
+  let attempts = 0;
+  const tryOpen = () => {
+    attempts += 1;
     webview
       .executeJavaScript(`
         (() => {
           const sid = ${sid};
-          const title = ${title};
-          const byHref = document.querySelector('a[href*="' + sid + '"]');
-          if (byHref && typeof byHref.click === "function") {
-            byHref.click();
+          const exact =
+            document.querySelector('a[href*="' + sid + '"]') ||
+            document.querySelector('[data-session-id="' + sid + '"]');
+          if (exact && typeof exact.click === "function") {
+            exact.click();
             return true;
-          }
-          if (title) {
-            const btns = [...document.querySelectorAll("a, button, [role='listitem'], [role='option']")];
-            const hit = btns.find((el) => (el.textContent || "").includes(title));
-            if (hit && typeof hit.click === "function") {
-              hit.click();
-              return true;
-            }
           }
           return false;
         })()
       `)
+      .then((opened) => {
+        if (!opened && attempts < 10 && !openSessionRetryTimer) {
+          openSessionRetryTimer = setTimeout(() => {
+            openSessionRetryTimer = null;
+            tryOpen();
+          }, 400);
+        }
+      })
       .catch(() => {});
-  }, 500);
+  };
+  openSessionRetryTimer = setTimeout(() => {
+    openSessionRetryTimer = null;
+    tryOpen();
+  }, 450);
 });
 
 function applyVideoEnabledState(enabled, persist = true) {
