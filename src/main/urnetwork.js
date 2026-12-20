@@ -191,7 +191,7 @@ async function probeOpencodeCliQuota(proxyUrl, cliPath, timeoutMs = 12000) {
         finish({ ok: false, reason: "429-limit" });
         return;
       }
-      if (/ECONNREFUSED|connection was refused|retrying \(attempt/i.test(combined)) {
+      if (/ECONNREFUSED|connection was refused|unable to connect|retrying \(attempt [2-9]/i.test(combined)) {
         finish({ ok: false, reason: "proxy-connect-failed" });
       }
     };

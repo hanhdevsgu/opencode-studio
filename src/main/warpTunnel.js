@@ -74,6 +74,7 @@ function buildWireproxyConfig(profile, socksPort = 40000, httpPort = socksPort +
     `PublicKey = ${profile.peerPublicKey}`,
     `Endpoint = ${profile.endpoint}`,
     "AllowedIPs = 0.0.0.0/0, ::/0",
+    "PersistentKeepalive = 25",
     "",
     "[Socks5]",
     `BindAddress = 127.0.0.1:${socksPort}`,
@@ -250,10 +251,13 @@ class WarpTunnelManager {
       fs.writeFileSync(this.confPath, buildWireproxyConfig(profile, this.socksPort, this.httpPort), "utf8");
       this.onLog(`[warp-1.1.1.1] registered (${profile.endpoint})`);
     } else {
-      const updatedConf = fs
+      let updatedConf = fs
         .readFileSync(this.confPath, "utf8")
         .replace(/(\[Socks5\]\s*BindAddress\s*=\s*127\.0\.0\.1:)\d+/, `$1${this.socksPort}`)
         .replace(/(\[http\]\s*BindAddress\s*=\s*127\.0\.0\.1:)\d+/, `$1${this.httpPort}`);
+      if (!/PersistentKeepalive\s*=/i.test(updatedConf)) {
+        updatedConf = updatedConf.replace(/(AllowedIPs\s*=[^\r\n]+)/i, "$1\nPersistentKeepalive = 25");
+      }
       fs.writeFileSync(this.confPath, updatedConf, "utf8");
     }
 
@@ -270,6 +274,7 @@ class WarpTunnelManager {
       await this.stop();
       return { ok: false, httpUrl: null, socksUrl: null, reason: "wireproxy HTTP proxy port did not open" };
     }
+    await new Promise((r) => setTimeout(r, 900));
 
     try {
       fs.writeFileSync(

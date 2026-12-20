@@ -170,19 +170,22 @@ async function fetchProxyXoayUpstream(apiKey) {
   }
 }
 
-async function verifyAndAttachUpstream(url, label, { checkCliQuota = true } = {}) {
+async function verifyAndAttachUpstream(url, label, { checkCliQuota = true, skipHttpGate = false } = {}) {
   if (!url) return false;
-  let gate = await verifyProxyForOpenCode(url, 6000);
-  const isLoopback = /^http:\/\/127\.0\.0\.1:/i.test(String(url));
-  const retryableReason = /connect-timeout|tls-timeout|tls-error|empty-tls|connect-error/i.test(gate.reason || "");
-  if (!gate.ok && isLoopback && retryableReason && !appQuitting) {
-    await new Promise((r) => setTimeout(r, 1000));
+  let gate = { ok: true, statusLine: "HTTP/1.1 200 OK" };
+  if (!skipHttpGate) {
     gate = await verifyProxyForOpenCode(url, 6000);
-  }
-  if (!gate.ok) {
-    pushLog(`[gate] rejected ${label} (${gate.reason})`);
-    publicProxyPool.markBurned(url);
-    return false;
+    const isLoopback = /^http:\/\/127\.0\.0\.1:/i.test(String(url));
+    const retryableReason = /connect-timeout|tls-timeout|tls-error|empty-tls|connect-error/i.test(gate.reason || "");
+    if (!gate.ok && isLoopback && retryableReason && !appQuitting) {
+      await new Promise((r) => setTimeout(r, 1000));
+      gate = await verifyProxyForOpenCode(url, 6000);
+    }
+    if (!gate.ok) {
+      pushLog(`[gate] rejected ${label} (${gate.reason})`);
+      publicProxyPool.markBurned(url);
+      return false;
+    }
   }
   if (checkCliQuota) {
     const cliPath = resolveOpenCodeCliPath(settings.cliPathOverride);
@@ -206,12 +209,16 @@ async function verifyAndAttachUpstream(url, label, { checkCliQuota = true } = {}
 async function performRotationByStrategy() {
   const strategy = settings.autoRotateStrategy || "warp";
   const details = [];
+  const prevUpstream = activeBuiltInWarpUrl;
 
   if ((strategy === "proxy" || strategy === "proxy-then-warp") && settings.proxyEnabled && rotator.proxies.length > 0) {
     const startIdx = rotator.proxies.length;
     for (let i = 0; i < startIdx; i++) {
       const next = rotator.rotate();
-      if (await verifyAndAttachUpstream(next, `proxy -> ${maskProxyUrl(next)}`, { checkCliQuota: false })) {
+      if (!next || (next === prevUpstream && rotator.proxies.length <= 1)) {
+        continue;
+      }
+      if (await verifyAndAttachUpstream(next, `proxy -> ${maskProxyUrl(next)}`, { checkCliQuota: true })) {
         broadcastProxyState();
         details.push(`proxy -> ${maskProxyUrl(next)}`);
         return details.join(" | ");
@@ -266,6 +273,10 @@ async function performRotationByStrategy() {
 
     // 1. Fast path: Cloudflare WARP / 1.1.1.1 isolated WireProxy tunnel (up to 2 fresh identities).
     if (warpTunnel.isAvailable()) {
+      if (activeBuiltInWarpUrl && /^http:\/\/127\.0\.0\.1:/i.test(activeBuiltInWarpUrl)) {
+        activeBuiltInWarpUrl = "";
+        localRelay.setUpstream("");
+      }
       for (let wTry = 0; wTry < 2; wTry++) {
         const warpRes = await warpTunnel.rotate();
         if (warpRes.ok && warpRes.httpUrl && (await verifyAndAttachUpstream(warpRes.httpUrl, `warp-1.1.1.1 -> ${warpRes.httpUrl}`))) {
@@ -273,6 +284,7 @@ async function performRotationByStrategy() {
           details.push(`warp-1.1.1.1 -> ${warpRes.httpUrl}`);
           return details.join(" | ");
         }
+        await warpTunnel.stop();
       }
     }
     const cliRes = await rotateWarp();
@@ -282,20 +294,35 @@ async function performRotationByStrategy() {
       return details.join(" | ");
     }
 
-    // 2. Pop pre-verified reachable public proxies and test real CLI quota.
-    for (let pTry = 0; pTry < 6 && publicProxyPool.cleanPool.length > 0; pTry++) {
-      const candidate = await publicProxyPool.popCleanProxy({ maxBatches: 1, verifyOnPop: true });
-      if (candidate && (await verifyAndAttachUpstream(candidate, `proxy-pool -> ${maskProxyUrl(candidate)}`))) {
+    // 2. Pop already pre-warmed cached public proxies only (no blocking batch scan here).
+    for (let pTry = 0; pTry < 3 && publicProxyPool.cleanPool.length > 0; pTry++) {
+      const candidate = await publicProxyPool.popCleanProxy({ maxBatches: 0, verifyOnPop: true });
+      if (!candidate) break;
+      if (await verifyAndAttachUpstream(candidate, `proxy-pool -> ${maskProxyUrl(candidate)}`, { skipHttpGate: true })) {
         await psiphon.stop();
         details.push(`proxy-pool -> ${maskProxyUrl(candidate)}`);
         return details.join(" | ");
       }
     }
 
-    // 3. Psiphon multi-region tunnel.
+    // 3. Residential P2P path: URnetwork (fast & high pass rate).
+    for (let urTry = 0; urTry < 2; urTry++) {
+      const urRes = await urnetwork.rotate({ maxAttempts: 4 });
+      if (!urRes.ok) {
+        pushLog(`[urnetwork] fallback (${urRes.reason})`);
+        break;
+      }
+      if (await verifyAndAttachUpstream(urRes.httpUrl, `urnetwork (${urRes.location}) -> ${maskProxyUrl(urRes.httpUrl)}`)) {
+        await psiphon.stop();
+        details.push(`urnetwork (${urRes.location}) -> ${maskProxyUrl(urRes.httpUrl)}`);
+        return details.join(" | ");
+      }
+    }
+
+    // 4. Psiphon tunnel (quick bounded check across clean regions).
     if (psiphon.isAvailable()) {
-      for (let psTry = 0; psTry < 3; psTry++) {
-        const psiRes = await psiphon.rotate({ maxAttempts: 3 });
+      for (let psTry = 0; psTry < 2; psTry++) {
+        const psiRes = await psiphon.rotate({ maxAttempts: 2 });
         if (!psiRes.ok) {
           pushLog(`[psiphon] fallback (${psiRes.reason})`);
           break;
@@ -306,20 +333,6 @@ async function performRotationByStrategy() {
         }
         psiphon.burnedIps.add(psiRes.exitIp);
         await psiphon.stop();
-      }
-    }
-
-    // 4. Residential P2P path: URnetwork.
-    for (let urTry = 0; urTry < 3; urTry++) {
-      const urRes = await urnetwork.rotate({ maxAttempts: 4 });
-      if (!urRes.ok) {
-        pushLog(`[urnetwork] fallback (${urRes.reason})`);
-        break;
-      }
-      if (await verifyAndAttachUpstream(urRes.httpUrl, `urnetwork (${urRes.location}) -> ${maskProxyUrl(urRes.httpUrl)}`)) {
-        await psiphon.stop();
-        details.push(`urnetwork (${urRes.location}) -> ${maskProxyUrl(urRes.httpUrl)}`);
-        return details.join(" | ");
       }
     }
 
@@ -346,11 +359,11 @@ async function performRotationByStrategy() {
       if (torAttached) return details.join(" | ");
     }
 
-    // 6. Scan fresh HTTP/HTTPS/SOCKS5/SOCKS4 proxies in parallel.
-    for (let sTry = 0; sTry < 8; sTry++) {
-      const scanned = await publicProxyPool.popCleanProxy({ maxBatches: sTry === 0 ? 2 : 0, verifyOnPop: true });
+    // 6. Live scan fallback: fresh HTTP/HTTPS/SOCKS5/SOCKS4 proxies if all fast tunnels failed.
+    for (let sTry = 0; sTry < 4; sTry++) {
+      const scanned = await publicProxyPool.popCleanProxy({ maxBatches: sTry === 0 ? 1 : 0, verifyOnPop: true });
       if (!scanned) break;
-      if (await verifyAndAttachUpstream(scanned, `proxy-pool -> ${maskProxyUrl(scanned)}`)) {
+      if (await verifyAndAttachUpstream(scanned, `proxy-pool -> ${maskProxyUrl(scanned)}`, { skipHttpGate: true })) {
         await psiphon.stop();
         details.push(`proxy-pool -> ${maskProxyUrl(scanned)}`);
         return details.join(" | ");
@@ -990,6 +1003,15 @@ app.whenReady().then(async () => {
         activeBuiltInWarpUrl = firstProxy;
         localRelay.setUpstream(firstProxy);
         pushLog(`[proxy] startup attached -> ${maskProxyUrl(firstProxy)}`);
+        void (async () => {
+          const cliPath = resolveOpenCodeCliPath(settings.cliPathOverride);
+          const gate = await verifyProxyForOpenCode(firstProxy, 5000);
+          const cliRes = gate.ok ? await probeOpencodeCliQuota(firstProxy, cliPath, 10000) : { ok: false, reason: gate.reason };
+          if (!cliRes.ok && !appQuitting && activeBuiltInWarpUrl === firstProxy && settings.autoRotateOnLimit && rateLimitGuard.canTrigger()) {
+            pushLog(`[proxy] startup proxy quota/health check failed (${cliRes.reason}) -> rotating to clean route...`);
+            void handleAutoRotateOnLimit(`[startup] proxy-${cliRes.reason}`);
+          }
+        })();
       }
     } else if (settings.proxyXoayKey) {
       void (async () => {
