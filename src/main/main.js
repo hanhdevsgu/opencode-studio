@@ -177,13 +177,7 @@ async function performRotationByStrategy() {
     const startIdx = rotator.proxies.length;
     for (let i = 0; i < startIdx; i++) {
       const next = rotator.rotate();
-      if (await probeHttpConnect(next, "opencode.ai:443", 5000)) {
-        activeBuiltInWarpUrl = next;
-        localRelay.setUpstream(next);
-        const snap = ipTokenTracker.onIpRotated();
-        if (mainWindow && !mainWindow.isDestroyed()) {
-          mainWindow.webContents.send("studio:tokenStats", snap);
-        }
+      if (await verifyAndAttachUpstream(next, `proxy -> ${maskProxyUrl(next)}`)) {
         broadcastProxyState();
         details.push(`proxy -> ${maskProxyUrl(next)}`);
         return details.join(" | ");
@@ -191,7 +185,7 @@ async function performRotationByStrategy() {
     }
   }
 
-  if (strategy === "warp" || (strategy === "proxy-then-warp" && (!settings.proxyEnabled || rotator.proxies.length === 0))) {
+  if (strategy === "warp" || strategy === "proxy-then-warp") {
     if (activeBuiltInWarpUrl && !activeBuiltInWarpUrl.includes("bringyour.com")) {
       publicProxyPool.markBurned(activeBuiltInWarpUrl);
     }
