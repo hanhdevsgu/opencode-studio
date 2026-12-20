@@ -21,17 +21,34 @@ function resolveOpenCodeCliPath(overridePath = "") {
   }
 
   const localAppData = process.env.LOCALAPPDATA || path.join(os.homedir(), "AppData", "Local");
+  const programsDir = path.join(localAppData, "Programs");
   const candidates = [
     process.env.OPENCODE_CLI_PATH,
-    path.join(localAppData, "Programs", "OpenCode-Official", "opencode-cli.exe"),
-    path.join(localAppData, "Programs", "OpenCode", "opencode-cli.exe"),
-    path.join(localAppData, "Programs", "ai.opencode.desktop", "resources", "opencode-cli.exe"),
+    path.join(programsDir, "OpenCode-Official", "opencode-cli.exe"),
+    path.join(programsDir, "OpenCode", "opencode-cli.exe"),
+    path.join(programsDir, "ai.opencode.desktop", "resources", "opencode-cli.exe"),
+    path.join(programsDir, "OpenCode Rune", "opencode-cli.exe"),
+    path.join(programsDir, "OpenCode-Infinite", "opencode-cli.exe"),
   ].filter(Boolean);
 
   for (const candidate of candidates) {
     if (fs.existsSync(candidate)) {
       return candidate;
     }
+  }
+
+  try {
+    for (const entry of fs.readdirSync(programsDir, { withFileTypes: true })) {
+      if (!entry.isDirectory()) continue;
+      for (const sub of [
+        path.join(programsDir, entry.name, "opencode-cli.exe"),
+        path.join(programsDir, entry.name, "resources", "opencode-cli.exe"),
+      ]) {
+        if (fs.existsSync(sub)) return sub;
+      }
+    }
+  } catch {
+    // Ignore missing Programs directory
   }
 
   return "opencode";

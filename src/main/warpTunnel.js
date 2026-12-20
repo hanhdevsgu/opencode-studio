@@ -87,9 +87,13 @@ function buildWireproxyConfig(profile, socksPort = 40000, httpPort = socksPort +
 
 function resolveWireproxyPath(profileRoot) {
   const localAppData = process.env.LOCALAPPDATA || path.join(os.homedir(), "AppData", "Local");
+  const programsDir = path.join(localAppData, "Programs");
   const candidates = [
     path.join(profileRoot, "bin", "wireproxy.exe"),
-    path.join(localAppData, "Programs", "ai.opencode.desktop", "resources", "bin", "wireproxy.exe"),
+    path.join(programsDir, "ai.opencode.desktop", "resources", "bin", "wireproxy.exe"),
+    path.join(programsDir, "OpenCode-Official", "resources", "bin", "wireproxy.exe"),
+    path.join(programsDir, "OpenCode Rune", "resources", "bin", "wireproxy.exe"),
+    path.join(programsDir, "OpenCode-Infinite", "resources", "bin", "wireproxy.exe"),
   ];
   for (const c of candidates) {
     if (fs.existsSync(c)) return c;
