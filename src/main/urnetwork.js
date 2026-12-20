@@ -445,7 +445,7 @@ class UrnetworkManager {
     }
   }
 
-  async rotate({ maxAttempts = 15, cliPath = "" } = {}) {
+  async rotate({ maxAttempts = 15, cliPath = "", skipBestAvailable = false } = {}) {
     try {
       const exhaustedJwts = new Set();
       let account = await this.pickAvailableAccount(exhaustedJwts);
@@ -463,11 +463,10 @@ class UrnetworkManager {
       let lastReason = "no clean node found";
       let tried = 0;
 
-      // Try best_available: true first (matching opencode-infinite urnetwork.rs), then diverse locations.
-      const plan = [
-        { location_id: "", name: "best-available", bestAvailable: true },
-        ...candidates,
-      ];
+      // Try best_available once unless explicitly skipped so subsequent retries diversify countries.
+      const plan = skipBestAvailable
+        ? candidates
+        : [{ location_id: "", name: "best-available", bestAvailable: true }, ...candidates];
 
       for (const loc of plan) {
         if (tried >= maxAttempts) break;

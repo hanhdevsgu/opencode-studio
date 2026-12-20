@@ -277,6 +277,7 @@ class OpenCodeServerManager {
     const env = {
       ...proxiedEnv,
       OPENCODE_CONFIG_DIR,
+      OPENCODE_SERVER_PASSWORD: this.authToken,
       OPENCODE_DISABLE_AUTOUPDATE: "1",
       OPENCODE_DISABLE_CLAUDE_CODE: "1",
       OPENCODE_DISABLE_CLAUDE_CODE_PROMPT: "1",
@@ -335,6 +336,14 @@ class OpenCodeServerManager {
 
     const ready = await waitForApiReady(this.port, this.authToken, 15000);
     if (ready.ok) {
+      try {
+        const svc = JSON.parse(fs.readFileSync(STATE_SERVICE_JSON_PATH, "utf8"));
+        if (svc && typeof svc.password === "string" && svc.password.trim()) {
+          this.authToken = svc.password.trim();
+        }
+      } catch {
+        // Keep pre-generated service token if state/service.json is unavailable.
+      }
       this.warmPid = ready.pid || child.pid || null;
       writeWarmMeta({
         pid: this.warmPid,

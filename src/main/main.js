@@ -207,10 +207,28 @@ async function verifyAndAttachUpstream(url, label, { checkCliQuota = true, skipH
   return true;
 }
 
+async function tryCachedCleanProxies(limit = 3, details = []) {
+  for (let pTry = 0; pTry < limit && publicProxyPool.cleanPool.length > 0; pTry++) {
+    const candidate = await publicProxyPool.popCleanProxy({ maxBatches: 0, verifyOnPop: true });
+    if (!candidate) break;
+    if (await verifyAndAttachUpstream(candidate, `proxy-pool -> ${maskProxyUrl(candidate)}`, { skipHttpGate: true })) {
+      await psiphon.stop();
+      details.push(`proxy-pool -> ${maskProxyUrl(candidate)}`);
+      return details.join(" | ");
+    }
+  }
+  return "";
+}
+
 async function performRotationByStrategy() {
   const strategy = settings.autoRotateStrategy || "warp";
   const details = [];
   const prevUpstream = activeBuiltInWarpUrl;
+
+  if (prevUpstream) {
+    activeBuiltInWarpUrl = "";
+    localRelay.setUpstream("");
+  }
 
   if ((strategy === "proxy" || strategy === "proxy-then-warp") && settings.proxyEnabled && rotator.proxies.length > 0) {
     const startIdx = rotator.proxies.length;
@@ -228,8 +246,8 @@ async function performRotationByStrategy() {
   }
 
   if (strategy === "warp" || strategy === "proxy-then-warp") {
-    if (activeBuiltInWarpUrl && !activeBuiltInWarpUrl.includes("bringyour.com")) {
-      publicProxyPool.markBurned(activeBuiltInWarpUrl);
+    if (prevUpstream && !prevUpstream.includes("bringyour.com")) {
+      publicProxyPool.markBurned(prevUpstream);
     }
 
     // 0. Priority Vietnamese rotating residential proxy (proxyxoay.shop / bestproxy.vn):
@@ -274,10 +292,6 @@ async function performRotationByStrategy() {
 
     // 1. Fast path: Cloudflare WARP / 1.1.1.1 isolated WireProxy tunnel (up to 2 fresh identities).
     if (warpTunnel.isAvailable()) {
-      if (activeBuiltInWarpUrl && /^http:\/\/127\.0\.0\.1:/i.test(activeBuiltInWarpUrl)) {
-        activeBuiltInWarpUrl = "";
-        localRelay.setUpstream("");
-      }
       for (let wTry = 0; wTry < 2; wTry++) {
         const warpRes = await warpTunnel.rotate();
         if (warpRes.ok && warpRes.httpUrl && (await verifyAndAttachUpstream(warpRes.httpUrl, `warp-1.1.1.1 -> ${warpRes.httpUrl}`))) {
@@ -296,19 +310,12 @@ async function performRotationByStrategy() {
     }
 
     // 2. Pop already pre-warmed cached public proxies only (no blocking batch scan here).
-    for (let pTry = 0; pTry < 3 && publicProxyPool.cleanPool.length > 0; pTry++) {
-      const candidate = await publicProxyPool.popCleanProxy({ maxBatches: 0, verifyOnPop: true });
-      if (!candidate) break;
-      if (await verifyAndAttachUpstream(candidate, `proxy-pool -> ${maskProxyUrl(candidate)}`, { skipHttpGate: true })) {
-        await psiphon.stop();
-        details.push(`proxy-pool -> ${maskProxyUrl(candidate)}`);
-        return details.join(" | ");
-      }
-    }
+    const cachedHit = await tryCachedCleanProxies(3, details);
+    if (cachedHit) return cachedHit;
 
-    // 3. Residential P2P path: URnetwork (fast & high pass rate).
-    for (let urTry = 0; urTry < 2; urTry++) {
-      const urRes = await urnetwork.rotate({ maxAttempts: 4 });
+    // 3. Residential P2P path: URnetwork (try best-available once, then diverse countries).
+    for (let urTry = 0; urTry < 3; urTry++) {
+      const urRes = await urnetwork.rotate({ maxAttempts: 4, skipBestAvailable: urTry > 0 });
       if (!urRes.ok) {
         pushLog(`[urnetwork] fallback (${urRes.reason})`);
         break;
@@ -318,6 +325,29 @@ async function performRotationByStrategy() {
         details.push(`urnetwork (${urRes.location}) -> ${maskProxyUrl(urRes.httpUrl)}`);
         return details.join(" | ");
       }
+    }
+
+    // 3b. Check newly harvested public proxies before falling back to slower tunnels.
+    const lateCachedHit = await tryCachedCleanProxies(4, details);
+    if (lateCachedHit) return lateCachedHit;
+
+    // 3c. If switching away from an exhausted proxy/VPN, verify if direct host IP is clean.
+    if (prevUpstream) {
+      const cliPath = resolveOpenCodeCliPath(settings.cliPathOverride);
+      const directRes = await probeOpencodeCliQuota("", cliPath, 8000);
+      if (directRes.ok) {
+        await psiphon.stop();
+        activeBuiltInWarpUrl = "";
+        localRelay.setUpstream("");
+        const snap = ipTokenTracker.onIpRotated();
+        if (mainWindow && !mainWindow.isDestroyed()) {
+          mainWindow.webContents.send("studio:tokenStats", snap);
+        }
+        pushLog("[gate] verified 100% -> direct host IP");
+        details.push("direct (clean host IP)");
+        return details.join(" | ");
+      }
+      pushLog(`[gate] direct host IP rejected (${directRes.reason})`);
     }
 
     // 4. Psiphon tunnel (quick bounded check across clean regions).
@@ -339,7 +369,7 @@ async function performRotationByStrategy() {
 
     // 5. Tor multi-circuit exit rotation (NEWNYM).
     if (torTunnel.isAvailable()) {
-      if (activeBuiltInWarpUrl && activeBuiltInWarpUrl.includes("127.0.0.1:19050") && torTunnel.currentIp) {
+      if (prevUpstream && prevUpstream.includes("127.0.0.1:19050") && torTunnel.currentIp) {
         torTunnel.markBurned(torTunnel.currentIp);
       }
       let torAttached = false;
@@ -566,6 +596,30 @@ function configureAutoRotateTimer() {
   }
 }
 
+function getWindowIconPath() {
+  const icoPath = path.join(__dirname, "..", "renderer", "assets", "opencode-icon.ico");
+  if (process.platform === "win32" && fs.existsSync(icoPath)) return icoPath;
+  return path.join(__dirname, "..", "renderer", "assets", "opencode-icon.png");
+}
+
+function ensureDesktopShortcutIcon() {
+  if (process.platform !== "win32") return;
+  const icoPath = path.join(__dirname, "..", "renderer", "assets", "opencode-icon.ico");
+  const lnkPath = path.join(os.homedir(), "Desktop", "OpenCode.lnk");
+  if (!fs.existsSync(icoPath) || !fs.existsSync(lnkPath)) return;
+  const { execFile } = require("node:child_process");
+  const ps = [
+    "$sh = New-Object -ComObject WScript.Shell;",
+    `$lnk = $sh.CreateShortcut('${lnkPath.replace(/'/g, "''")}');`,
+    "$cur = ($lnk.IconLocation -split ',')[0].Trim();",
+    "if (-not $cur -or $cur -match 'electron\\.exe' -or -not (Test-Path $cur)) {",
+    `  $lnk.IconLocation = '${icoPath.replace(/'/g, "''")},0';`,
+    "  $lnk.Save();",
+    "}",
+  ].join(" ");
+  execFile("powershell.exe", ["-NoProfile", "-Command", ps], { windowsHide: true }, () => {});
+}
+
 function createWindow() {
   mainWindow = new BrowserWindow({
     width: 1400,
@@ -575,7 +629,7 @@ function createWindow() {
     show: false,
     backgroundColor: "#0b0d12",
     title: "OpenCode",
-    icon: path.join(__dirname, "..", "renderer", "assets", "opencode-icon.png"),
+    icon: getWindowIconPath(),
     webPreferences: {
       preload: path.join(__dirname, "preload.js"),
       contextIsolation: true,
@@ -1039,6 +1093,7 @@ app.whenReady().then(async () => {
     });
   })();
   createWindow();
+  ensureDesktopShortcutIcon();
   configureAutoRotateTimer();
   void resolveAndSendStartupStream();
   await serverBootPromise;
