@@ -414,8 +414,8 @@ async function handleAutoRotateOnLimit(triggerLine) {
   try {
     pushLog(`[auto-rotate] limit detected: ${triggerLine}`);
     const summary = await performRotationByStrategy();
-    const hasRotatedRoute = Boolean(activeBuiltInWarpUrl) || (settings.proxyEnabled && rotator.proxies.length > 0);
-    if (!hasRotatedRoute) {
+    const rotated = Boolean(summary && summary !== "no active rotation target");
+    if (!rotated) {
       pushLog(`[auto-rotate] rotation did not find a clean route (${summary}); skipping auto-continue.`);
       return;
     }

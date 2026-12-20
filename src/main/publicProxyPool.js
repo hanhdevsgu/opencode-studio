@@ -6,6 +6,8 @@ const PROXY_FEEDS = [
   "https://api.proxyscrape.com/v4/free-proxy-list/get?request=display_proxies&protocol=http&proxy_format=protocolipport&format=text",
   "https://raw.githubusercontent.com/iplocate/free-proxy-list/main/protocols/http.txt",
   "https://cdn.jsdelivr.net/gh/proxifly/free-proxy-list@main/proxies/protocols/http/data.txt",
+  "https://raw.githubusercontent.com/vakhov/fresh-proxy-list/master/http.txt",
+  "https://raw.githubusercontent.com/elliottophellia/yakumo/master/results/http/global/http_checked.txt",
   "https://raw.githubusercontent.com/TheSpeedX/PROXY-List/master/http.txt",
   "https://raw.githubusercontent.com/monosans/proxy-list/main/proxies/http.txt",
 ];
@@ -14,6 +16,7 @@ const SOCKS5_FEEDS = [
   "https://api.proxyscrape.com/v4/free-proxy-list/get?request=display_proxies&protocol=socks5&proxy_format=ipport&format=text",
   "https://raw.githubusercontent.com/iplocate/free-proxy-list/main/protocols/socks5.txt",
   "https://cdn.jsdelivr.net/gh/proxifly/free-proxy-list@main/proxies/protocols/socks5/data.txt",
+  "https://raw.githubusercontent.com/vakhov/fresh-proxy-list/master/socks5.txt",
   "https://raw.githubusercontent.com/TheSpeedX/PROXY-List/master/socks5.txt",
   "https://raw.githubusercontent.com/monosans/proxy-list/main/proxies/socks5.txt",
 ];
@@ -31,53 +34,74 @@ const GEONODE_PAGES = [
 ];
 
 function probeTlsOpenCodeOnSocket(sock, timeoutMs, finish) {
-  const tlsSock = tls.connect(
-    { socket: sock, servername: "opencode.ai", timeout: timeoutMs },
-    () => {
-      const body = JSON.stringify({
-        model: "deepseek-v4.1-flash-free",
-        messages: [{ role: "user", content: "OK" }],
-        max_tokens: 1,
-      });
-      tlsSock.write(
-        `POST /inference/openai/v1/chat/completions HTTP/1.1\r\nHost: opencode.ai\r\nContent-Type: application/json\r\nContent-Length: ${Buffer.byteLength(
-          body
-        )}\r\nConnection: close\r\n\r\n${body}`
-      );
-    }
-  );
-
+  let settled = false;
   let resp = "";
+  let tlsSock = null;
+  let hardTimer = null;
+
+  const done = (res) => {
+    if (settled) return;
+    settled = true;
+    if (hardTimer) clearTimeout(hardTimer);
+    try { if (tlsSock) tlsSock.destroy(); } catch {}
+    try { sock.destroy(); } catch {}
+    finish(res);
+  };
+
+  hardTimer = setTimeout(() => done({ ok: false, reason: "tls-timeout" }), timeoutMs + 500);
+
+  sock.on("error", () => done({ ok: false, reason: "sock-error" }));
+  sock.on("close", () => {
+    if (!settled && !tlsSock) done({ ok: false, reason: "sock-closed" });
+  });
+
+  try {
+    tlsSock = tls.connect(
+      { socket: sock, servername: "opencode.ai", timeout: timeoutMs },
+      () => {
+        const body = JSON.stringify({
+          model: "deepseek-v4.1-flash-free",
+          messages: [{ role: "user", content: "OK" }],
+          max_tokens: 1,
+        });
+        tlsSock.write(
+          `POST /inference/openai/v1/chat/completions HTTP/1.1\r\nHost: opencode.ai\r\nContent-Type: application/json\r\nContent-Length: ${Buffer.byteLength(
+            body
+          )}\r\nConnection: close\r\n\r\n${body}`
+        );
+      }
+    );
+  } catch {
+    done({ ok: false, reason: "tls-init-error" });
+    return;
+  }
+
   tlsSock.on("data", (chunk) => {
     resp += chunk.toString("utf8");
-    if (resp.includes("\r\n\r\n") && resp.length > 180) {
-      tlsSock.destroy();
+    const headerEnd = resp.indexOf("\r\n\r\n");
+    if (headerEnd !== -1 && (resp.length >= headerEnd + 256 || /Content-Length:\s*0\b/i.test(resp.slice(0, headerEnd)))) {
+      try { tlsSock.destroy(); } catch {}
     }
   });
   tlsSock.on("close", () => {
     if (!resp) {
-      finish({ ok: false, reason: "empty-tls" });
+      done({ ok: false, reason: "empty-tls" });
       return;
     }
     if (/429 Too Many Requests|FreeUsageLimitError/i.test(resp)) {
-      finish({ ok: false, reason: "429-limit" });
+      done({ ok: false, reason: "429-limit" });
       return;
     }
     const statusLine = resp.split("\r\n")[0] || "";
-    if (/^HTTP\/\d(?:\.\d)?\s+(200|400|401|404)\b/i.test(statusLine)) {
-      finish({ ok: true, statusLine });
+    const isOpenCodeResp = /x-opencode-log-id|chat\.completion|choices|openai/i.test(resp);
+    if (/^HTTP\/\d(?:\.\d)?\s+200\b/i.test(statusLine) || (/^HTTP\/\d(?:\.\d)?\s+(400|401)\b/i.test(statusLine) && isOpenCodeResp)) {
+      done({ ok: true, statusLine });
       return;
     }
-    finish({ ok: false, reason: statusLine || "unexpected-http" });
+    done({ ok: false, reason: statusLine || "unexpected-http" });
   });
-  tlsSock.on("timeout", () => {
-    tlsSock.destroy();
-    finish({ ok: false, reason: "tls-timeout" });
-  });
-  tlsSock.on("error", () => {
-    tlsSock.destroy();
-    finish({ ok: false, reason: "tls-error" });
-  });
+  tlsSock.on("timeout", () => done({ ok: false, reason: "tls-timeout" }));
+  tlsSock.on("error", () => done({ ok: false, reason: "tls-error" }));
 }
 
 function probeSocks5ProxyForOpenCode(proxyUrl, timeoutMs = 4500) {
@@ -90,14 +114,20 @@ function probeSocks5ProxyForOpenCode(proxyUrl, timeoutMs = 4500) {
       return;
     }
     let settled = false;
+    let hardTimer = null;
     const finish = (res) => {
       if (settled) return;
       settled = true;
+      if (hardTimer) clearTimeout(hardTimer);
       resolve(res);
     };
     const sock = net.connect(Number(parsed.port || 1080), parsed.hostname, () => {
       sock.write(Buffer.from([0x05, 0x01, 0x00]));
     });
+    hardTimer = setTimeout(() => {
+      try { sock.destroy(); } catch {}
+      finish({ ok: false, reason: "socks5-timeout" });
+    }, timeoutMs + 500);
     sock.setTimeout(timeoutMs);
     let stage = 0;
     sock.on("data", (buf) => {
@@ -150,9 +180,11 @@ function probeSocks4ProxyForOpenCode(proxyUrl, timeoutMs = 4500) {
       return;
     }
     let settled = false;
+    let hardTimer = null;
     const finish = (res) => {
       if (settled) return;
       settled = true;
+      if (hardTimer) clearTimeout(hardTimer);
       resolve(res);
     };
     const sock = net.connect(Number(parsed.port || 1080), parsed.hostname, () => {
@@ -170,6 +202,10 @@ function probeSocks4ProxyForOpenCode(proxyUrl, timeoutMs = 4500) {
       req[9 + h.length] = 0x00;
       sock.write(req);
     });
+    hardTimer = setTimeout(() => {
+      try { sock.destroy(); } catch {}
+      finish({ ok: false, reason: "socks4-timeout" });
+    }, timeoutMs + 500);
     sock.setTimeout(timeoutMs);
     sock.on("data", (buf) => {
       if (buf.length < 8 || buf[1] !== 0x5a) {
@@ -212,9 +248,12 @@ function probeHttpProxyForOpenCode(proxyUrl, timeoutMs = 4500) {
     }
 
     let settled = false;
+    let handedOff = false;
+    let hardTimer = null;
     const finish = (res) => {
       if (settled) return;
       settled = true;
+      if (hardTimer) clearTimeout(hardTimer);
       resolve(res);
     };
 
@@ -227,21 +266,39 @@ function probeHttpProxyForOpenCode(proxyUrl, timeoutMs = 4500) {
       timeout: timeoutMs,
     });
 
+    hardTimer = setTimeout(() => {
+      if (handedOff) return;
+      try { req.destroy(); } catch {}
+      finish({ ok: false, reason: "connect-timeout" });
+    }, timeoutMs + 500);
+
     req.on("connect", (res, sock) => {
       if (res.statusCode !== 200) {
-        sock.destroy();
+        try { sock.destroy(); } catch {}
         finish({ ok: false, reason: `connect-${res.statusCode}` });
         return;
       }
+      handedOff = true;
+      if (hardTimer) clearTimeout(hardTimer);
       probeTlsOpenCodeOnSocket(sock, timeoutMs, finish);
     });
 
-    req.on("response", () => finish({ ok: false, reason: "connect-rejected" }));
+    req.on("response", (res) => {
+      try { res.destroy(); } catch {}
+      try { req.destroy(); } catch {}
+      finish({ ok: false, reason: "connect-rejected" });
+    });
+    req.on("close", () => {
+      if (!handedOff) finish({ ok: false, reason: "connect-closed" });
+    });
     req.on("timeout", () => {
+      if (handedOff) return;
       req.destroy();
       finish({ ok: false, reason: "connect-timeout" });
     });
-    req.on("error", () => finish({ ok: false, reason: "connect-error" }));
+    req.on("error", () => {
+      if (!handedOff) finish({ ok: false, reason: "connect-error" });
+    });
     req.end();
   });
 }
@@ -334,7 +391,7 @@ class PublicProxyPool {
     return arr;
   }
 
-  async refill(batchSize = 60, targetClean = 4) {
+  async refill(batchSize = 200, targetClean = 4) {
     if (this._refillPromise) return this._refillPromise;
     this._refillPromise = (async () => {
       try {
@@ -342,13 +399,16 @@ class PublicProxyPool {
         if (candidates.length === 0) return [];
         const batch = candidates.splice(0, batchSize);
         const results = [];
-        const concurrency = 20;
+        const concurrency = 40;
         for (let i = 0; i < batch.length; i += concurrency) {
           const chunk = batch.slice(i, i + concurrency);
           const part = await Promise.all(
             chunk.map(async (url) => {
               if (this.isBurned(url)) return null;
-              const res = await verifyProxyForOpenCode(url, 3500);
+              const res = await Promise.race([
+                verifyProxyForOpenCode(url, 3200),
+                new Promise((r) => setTimeout(() => r({ ok: false, reason: "race-timeout" }), 4200)),
+              ]);
               return res.ok ? url : null;
             })
           );
@@ -360,9 +420,7 @@ class PublicProxyPool {
             this.cleanPool.push(url);
           }
         }
-        if (this.cleanPool.length > 0) {
-          this.onLog(`[proxy-pool] ready with ${this.cleanPool.length} verified proxies`);
-        }
+        this.onLog(`[proxy-pool] scanned ${batch.length}, ready=${this.cleanPool.length}`);
         return this.cleanPool.slice(0, targetClean);
       } finally {
         this._refillPromise = null;

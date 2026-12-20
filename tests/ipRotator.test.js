@@ -210,6 +210,8 @@ test("verifyProxyForOpenCode rejects empty or invalid proxy URLs", async () => {
   assert.equal(empty.ok, false);
   const bad = await verifyProxyForOpenCode("not-a-url");
   assert.equal(bad.ok, false);
+  const closed = await verifyProxyForOpenCode("http://127.0.0.1:1", 400);
+  assert.equal(closed.ok, false);
 });
 
 test("checkGitAutoUpdate safely skips non-git directories", async () => {
