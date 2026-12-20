@@ -280,3 +280,51 @@ test("opencode-icon.ico exists with valid ICO header for Windows shortcuts and w
   assert.equal(buf.readUInt16LE(2), 1);
   assert.ok(buf.readUInt16LE(4) >= 1);
 });
+
+test("buildServerAuthUrl encodes ?auth_token base64url(opencode:password) and #token", () => {
+  const { buildServerAuthUrl } = require("../src/main/opencodeManager");
+  const pw = "pw-test+123/=";
+  const raw = buildServerAuthUrl("http://127.0.0.1:28900/", pw);
+  const parsed = new URL(raw);
+  assert.equal(parsed.origin, "http://127.0.0.1:28900");
+  assert.equal(parsed.pathname, "/");
+  const authToken = parsed.searchParams.get("auth_token");
+  assert.ok(authToken && !authToken.includes("=") && !authToken.includes("+") && !authToken.includes("/"));
+  const norm = authToken.replace(/-/g, "+").replace(/_/g, "/");
+  const pad = norm.padEnd(norm.length + ((4 - (norm.length % 4)) % 4), "=");
+  const decoded = Buffer.from(pad, "base64").toString("utf8");
+  assert.equal(decoded, `opencode:${pw}`);
+  assert.equal(parsed.hash, `#token=${encodeURIComponent(pw)}`);
+  assert.equal(buildServerAuthUrl("http://127.0.0.1:28900/", ""), "http://127.0.0.1:28900");
+});
+
+test("renderer dom-ready webview.executeJavaScript returns a clonable primitive instead of a Function", () => {
+  const fs = require("node:fs");
+  const path = require("node:path");
+  const vm = require("node:vm");
+  const src = fs.readFileSync(path.join(__dirname, "..", "src", "renderer", "renderer.js"), "utf8");
+  const match = src.match(/webview\.addEventListener\("dom-ready",\s*\(\)\s*=>\s*\{\s*webview\s*\.executeJavaScript\(`([\s\S]*?)`\)/);
+  assert.ok(match, "dom-ready executeJavaScript block not found");
+  const ctx = vm.createContext({
+    window: {
+      addEventListener: () => {},
+      getComputedStyle: () => ({ cursor: "auto" }),
+    },
+    document: {
+      body: {},
+      documentElement: {},
+      addEventListener: () => {},
+      querySelectorAll: () => [],
+    },
+    MutationObserver: class {
+      observe() {}
+    },
+    console: { log: () => {}, error: () => {} },
+    setTimeout,
+  });
+  const firstRun = vm.runInContext(match[1], ctx);
+  assert.equal(firstRun, true);
+  const secondRun = vm.runInContext(match[1], ctx);
+  assert.equal(secondRun, true);
+  assert.equal(typeof ctx.window.__studioSelectRegisteredProject, "function");
+});

@@ -379,8 +379,9 @@ let pendingAutoRetryAfterRotate = false;
 webview.addEventListener("dom-ready", () => {
   webview
     .executeJavaScript(`
-      if (!window.__studioClickBound) {
-        window.__studioClickBound = true;
+      (() => {
+        if (!window.__studioClickBound) {
+          window.__studioClickBound = true;
         const isInteractiveOrChatTarget = (rawTarget) => {
           const el0 = rawTarget && rawTarget.nodeType === 3 ? rawTarget.parentElement : rawTarget;
           if (!el0 || typeof el0.closest !== "function") return true;
@@ -607,6 +608,8 @@ webview.addEventListener("dom-ready", () => {
           return false;
         };
       }
+        return true;
+      })()
     `)
     .catch((err) => console.error("[studio] webview hook error:", err));
 
@@ -650,7 +653,7 @@ webview.addEventListener("console-message", async (ev) => {
       }
       await new Promise((r) => setTimeout(r, 35));
       await webview.executeJavaScript(
-        `window.__studioSelectRegisteredProject(${JSON.stringify(picked.folderPath)}, ${JSON.stringify(picked.baseName)});`
+        `(async () => Boolean(window.__studioSelectRegisteredProject && (await window.__studioSelectRegisteredProject(${JSON.stringify(picked.folderPath)}, ${JSON.stringify(picked.baseName)}))))()`
       );
       webview.focus();
     } finally {

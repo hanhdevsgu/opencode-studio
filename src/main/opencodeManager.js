@@ -26,6 +26,7 @@ function resolveOpenCodeCliPath(overridePath = "") {
     process.env.OPENCODE_CLI_PATH,
     path.join(programsDir, "OpenCode-Official", "opencode-cli.exe"),
     path.join(programsDir, "OpenCode", "opencode-cli.exe"),
+    path.join(programsDir, "OpenCode", "resources", "opencode-cli.exe"),
     path.join(programsDir, "ai.opencode.desktop", "resources", "opencode-cli.exe"),
     path.join(programsDir, "OpenCode Rune", "opencode-cli.exe"),
     path.join(programsDir, "OpenCode-Infinite", "opencode-cli.exe"),
@@ -59,6 +60,14 @@ function buildBasicAuthHeader(password) {
   return {
     Authorization: "Basic " + Buffer.from(`opencode:${password}`, "utf8").toString("base64"),
   };
+}
+
+/** Build an auto-auth URL compatible with ?auth_token (v2.66+) and #token (v2.6.4-). */
+function buildServerAuthUrl(baseUrl, authToken) {
+  const cleanBase = String(baseUrl || "").replace(/\/+$/, "");
+  if (!authToken) return cleanBase;
+  const encodedAuthToken = Buffer.from(`opencode:${authToken}`, "utf8").toString("base64url");
+  return `${cleanBase}/?auth_token=${encodeURIComponent(encodedAuthToken)}#token=${encodeURIComponent(authToken)}`;
 }
 
 async function probeApiInfo(port, password, timeoutMs = 600) {
@@ -143,7 +152,7 @@ class OpenCodeServerManager {
       status: this.status,
       port: this.port,
       url: baseUrl,
-      authUrl: this.authToken ? `${baseUrl}/#token=${encodeURIComponent(this.authToken)}` : baseUrl,
+      authUrl: buildServerAuthUrl(baseUrl, this.authToken),
       cliPath: this.cliPath,
       lastError: this.lastError,
     });
@@ -418,5 +427,6 @@ class OpenCodeServerManager {
 
 module.exports = {
   OpenCodeServerManager,
+  buildServerAuthUrl,
   resolveOpenCodeCliPath,
 };

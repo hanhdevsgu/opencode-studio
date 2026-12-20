@@ -50,7 +50,7 @@ const {
   probeProxyTcp,
   rotateWarp,
 } = require("./ipRotator");
-const { OpenCodeServerManager, resolveOpenCodeCliPath } = require("./opencodeManager");
+const { OpenCodeServerManager, buildServerAuthUrl, resolveOpenCodeCliPath } = require("./opencodeManager");
 const {
   OPENCODE_CONFIG_DIR,
   PROFILE_ROOT,
@@ -688,9 +688,7 @@ ipcMain.handle("studio:getBootstrap", async () => {
       status: serverManager.status,
       port: serverManager.port,
       url: `http://127.0.0.1:${serverManager.port}`,
-      authUrl: serverManager.authToken
-        ? `http://127.0.0.1:${serverManager.port}/#token=${encodeURIComponent(serverManager.authToken)}`
-        : `http://127.0.0.1:${serverManager.port}`,
+      authUrl: buildServerAuthUrl(`http://127.0.0.1:${serverManager.port}`, serverManager.authToken),
       cliPath: serverManager.cliPath,
       lastError: serverManager.lastError,
     },
