@@ -128,7 +128,8 @@ function pushLog(line) {
       // Ignore rotate log write errors.
     }
   }
-  if (isRateLimitLogLine(line) && rateLimitGuard.canTrigger()) {
+  const isInternalStatus = /^\[(?:proxy|auto-rotate|gate|warp-|psiphon|urnetwork|tor|studio|rotator|proxy-pool|proxyxoay)/i.test(String(line || ""));
+  if (!isInternalStatus && isRateLimitLogLine(line) && rateLimitGuard.canTrigger()) {
     void handleAutoRotateOnLimit(line);
   }
 }
@@ -473,8 +474,10 @@ async function continueSessionAfterRotate(triggerLine) {
 }
 
 async function handleAutoRotateOnLimit(triggerLine) {
+  if (!rateLimitGuard.canTrigger()) return;
   rateLimitGuard.markStart();
   try {
+    const isStartupCheck = String(triggerLine || "").startsWith("[startup]");
     pushLog(`[auto-rotate] limit detected: ${triggerLine}`);
     const summary = await performRotationByStrategy();
     const rotated = Boolean(summary && summary !== "no active rotation target");
@@ -497,7 +500,9 @@ async function handleAutoRotateOnLimit(triggerLine) {
     if (!usingRelay) {
       await new Promise((r) => setTimeout(r, 400));
     }
-    await continueSessionAfterRotate(triggerLine);
+    if (!isStartupCheck) {
+      await continueSessionAfterRotate(triggerLine);
+    }
     const ipRes = await refreshAndBroadcastIp();
     if (ipRes.ok) pushLog(`[auto-rotate] current IP: ${ipRes.ip}`);
     if (mainWindow && !mainWindow.isDestroyed()) {
