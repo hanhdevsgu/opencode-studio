@@ -895,7 +895,7 @@ test("SessionRecoveryCoordinator watches SSE, cleans trailing retries, and resum
   }
 });
 
-test("resolveOpenCodeCliPath ignores OpenCode Rune/Infinite directories unless explicitly overridden", () => {
+test("resolveOpenCodeCliPath ignores OpenCode Rune directories and prefers OpenCode-Infinite when present", () => {
   const fs = require("node:fs");
   const path = require("node:path");
   const os = require("node:os");
@@ -906,17 +906,19 @@ test("resolveOpenCodeCliPath ignores OpenCode Rune/Infinite directories unless e
   try {
     const programs = path.join(tmp, "Programs");
     fs.mkdirSync(path.join(programs, "OpenCode Rune"), { recursive: true });
-    fs.mkdirSync(path.join(programs, "OpenCode-Infinite"), { recursive: true });
     fs.writeFileSync(path.join(programs, "OpenCode Rune", "opencode-cli.exe"), "rune");
-    fs.writeFileSync(path.join(programs, "OpenCode-Infinite", "opencode-cli.exe"), "inf");
     process.env.LOCALAPPDATA = tmp;
     process.env.APPDATA = tmp;
     delete process.env.OPENCODE_CLI_PATH;
 
     const { resolveOpenCodeCliPath } = require("../src/main/opencodeManager");
-    const picked = resolveOpenCodeCliPath("");
-    assert.equal(picked.includes("OpenCode Rune"), false, "must not auto-pick OpenCode Rune");
-    assert.equal(picked.includes("OpenCode-Infinite"), false, "must not auto-pick OpenCode-Infinite");
+    const pickedNoInf = resolveOpenCodeCliPath("");
+    assert.equal(pickedNoInf.includes("OpenCode Rune"), false, "must not auto-pick OpenCode Rune");
+
+    fs.mkdirSync(path.join(programs, "OpenCode-Infinite"), { recursive: true });
+    fs.writeFileSync(path.join(programs, "OpenCode-Infinite", "opencode-cli.exe"), "inf");
+    const pickedInf = resolveOpenCodeCliPath("");
+    assert.equal(pickedInf.includes("OpenCode-Infinite"), true, "should prefer OpenCode-Infinite when installed");
 
     const mgrSrc = fs.readFileSync(path.join(__dirname, "..", "src", "main", "opencodeManager.js"), "utf8");
     assert.ok(mgrSrc.includes("String(meta.cliPath || \"\") === String(this.cliPath || \"\")"), "warm attach must check cliPath");
@@ -928,6 +930,73 @@ test("resolveOpenCodeCliPath ignores OpenCode Rune/Infinite directories unless e
     else process.env.APPDATA = prevAppData;
     if (prevCliEnv === undefined) delete process.env.OPENCODE_CLI_PATH;
     else process.env.OPENCODE_CLI_PATH = prevCliEnv;
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+});
+
+test("egressPlugin writes valid plugin, registers opencode.json without clobbering providers, and rotates epoch", async () => {
+  const fs = require("node:fs");
+  const path = require("node:path");
+  const os = require("node:os");
+  const { pathToFileURL } = require("node:url");
+  const { ensureEgressPlugin, bumpEgressEpoch } = require("../src/main/egressPlugin");
+
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), "oc-egress-test-"));
+  const prevEpoch = process.env.OPENCODE_EGRESS_EPOCH_FILE;
+  try {
+    const cfgDir = path.join(tmp, "config");
+    fs.mkdirSync(cfgDir, { recursive: true });
+    fs.writeFileSync(path.join(cfgDir, "opencode.json"), JSON.stringify({
+      providers: { deepai: { name: "DeepAI" } },
+      plugin: ["file:///other/plugin.js"],
+    }));
+
+    const res = ensureEgressPlugin(cfgDir);
+    assert.ok(fs.existsSync(res.pluginPath));
+    const savedCfg = JSON.parse(fs.readFileSync(res.configPath, "utf8"));
+    assert.equal(savedCfg.providers.deepai.name, "DeepAI");
+    assert.ok(savedCfg.plugin.includes("file:///other/plugin.js"));
+    assert.ok(savedCfg.plugin.includes(res.pluginHref));
+
+    const epochFile = path.join(tmp, "egress-epoch");
+    process.env.OPENCODE_EGRESS_EPOCH_FILE = epochFile;
+    assert.equal(bumpEgressEpoch(epochFile), "1");
+
+    const mod = await import(pathToFileURL(res.pluginPath).href);
+    const hooks = new Map();
+    await mod.default.setup({
+      session: {
+        hook(name, fn) { hooks.set(name, fn); },
+      },
+    });
+    assert.ok(hooks.has("model.request"));
+    assert.ok(hooks.has("http.request"));
+    assert.ok(hooks.has("http.response"));
+
+    const h1 = {
+      "x-opencode-session-id": "ses_raw_123",
+      "x-session-affinity": "ses_raw_123",
+      "x-opencode-project": "63527df15625540b073f80fb5f1787a8d825d078",
+    };
+    hooks.get("model.request")({ sessionID: "ses_raw_123", model: { providerID: "opencode" }, headers: h1 });
+    assert.match(h1["x-opencode-session-id"], /^ses_[0-9a-f]{12}[0-9A-Za-z]{14}$/);
+    assert.equal(h1["x-session-affinity"], h1["x-opencode-session-id"]);
+    assert.notEqual(h1["x-opencode-project"], "63527df15625540b073f80fb5f1787a8d825d078");
+    assert.match(h1["x-opencode-project"], /^[0-9a-f]{40}$/);
+
+    // Bumping epoch rotates session and project IDs immediately
+    assert.equal(bumpEgressEpoch(epochFile), "2");
+    const h2 = {
+      "x-opencode-session-id": "ses_raw_123",
+      "x-session-affinity": "ses_raw_123",
+      "x-opencode-project": "63527df15625540b073f80fb5f1787a8d825d078",
+    };
+    hooks.get("model.request")({ sessionID: "ses_raw_123", model: { providerID: "opencode" }, headers: h2 });
+    assert.notEqual(h2["x-opencode-session-id"], h1["x-opencode-session-id"]);
+    assert.notEqual(h2["x-opencode-project"], h1["x-opencode-project"]);
+  } finally {
+    if (prevEpoch === undefined) delete process.env.OPENCODE_EGRESS_EPOCH_FILE;
+    else process.env.OPENCODE_EGRESS_EPOCH_FILE = prevEpoch;
     fs.rmSync(tmp, { recursive: true, force: true });
   }
 });

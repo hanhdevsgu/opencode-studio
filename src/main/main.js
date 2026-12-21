@@ -73,6 +73,7 @@ const { TorManager } = require("./torTunnel");
 const { checkGitAutoUpdate } = require("./gitAutoUpdate");
 const { getSessionProgressState } = require("./sessionHandoff");
 const { SessionRecoveryCoordinator } = require("./sessionRecovery");
+const { bumpEgressEpoch } = require("./egressPlugin");
 
 let mainWindow = null;
 let autoRotateTimer = null;
@@ -126,11 +127,13 @@ let standbyProxy = null;
 let standbyPrewarmPromise = null;
 let activeUrnetworkJwt = "";
 let activeUrnetworkClientId = "";
+let activeUrnetworkLocationId = "";
 let warpConsecutiveFails = 0;
 const ROUTE_HEALTH_PATH = path.join(PROFILE_ROOT, "route-health.json");
 const OPENCODE_DB_PATH = path.join(PROFILE_ROOT, "data", "opencode", "opencode.db");
+const EGRESS_EPOCH_PATH = path.join(PROFILE_ROOT, "egress-epoch");
 const PROXY_BURN_COOLDOWN_MS = 10 * 60 * 1000;
-const MAX_IMMEDIATE_CLEAN_IP_RETRIES = 3;
+const MAX_IMMEDIATE_CLEAN_IP_RETRIES = 24;
 
 const initialRouteHealth = loadRouteHealth(ROUTE_HEALTH_PATH);
 let warpCooldownUntil = initialRouteHealth.warpCooldownUntil;
@@ -233,11 +236,12 @@ async function attachVerifiedRoute(url, label, { statusLine = "HTTP/1.1 200 OK",
   localRelay.setAllowDirect(allowDirect);
   activeBuiltInWarpUrl = url;
   localRelay.setUpstream(activeBuiltInWarpUrl);
+  const nextEpoch = bumpEgressEpoch(EGRESS_EPOCH_PATH);
   const snap = ipTokenTracker.onIpRotated();
   if (mainWindow && !mainWindow.isDestroyed()) {
     mainWindow.webContents.send("studio:tokenStats", snap);
   }
-  pushLog(`[gate] verified 100% -> ${label} (${statusLine})`);
+  pushLog(`[gate] verified 100% -> ${label} (${statusLine}) [epoch=${nextEpoch}]`);
   return true;
 }
 
@@ -302,7 +306,7 @@ async function prewarmStandbyProxy() {
       const res = await urnetwork.rotate({
         maxAttempts: 6,
         cliPath,
-        skipBestAvailable: true,
+        skipBestAvailable: false,
         verifyCliQuota: true,
         excludeAccounts: activeUrnetworkJwt ? [activeUrnetworkJwt] : [],
         excludeLocationIds: standbyProxy?.locationId ? [standbyProxy.locationId] : [],
@@ -338,6 +342,7 @@ async function tryPopStandbyProxy(details) {
     await psiphon.stop();
     activeUrnetworkJwt = cand.jwt;
     activeUrnetworkClientId = cand.clientId;
+    activeUrnetworkLocationId = cand.locationId || "";
     await attachVerifiedRoute(cand.url, `${cand.label} [standby]`, { statusLine: "HTTP/1.1 200 OK", allowDirect: false });
     lastRotationVerifiedClean = true;
     details.push(`${cand.label} [standby]`);
@@ -364,6 +369,7 @@ async function performRotationByStrategy() {
     const oldCid = activeUrnetworkClientId;
     activeUrnetworkJwt = "";
     activeUrnetworkClientId = "";
+    activeUrnetworkLocationId = "";
     void urnetwork.releaseClient(oldJwt, oldCid);
   }
 
@@ -475,9 +481,9 @@ async function performRotationByStrategy() {
       // 3. Primary unlimited path: URnetwork multi-country search with inline quota verification.
       const cliPath = resolveOpenCodeCliPath(settings.cliPathOverride);
       const urRes = await urnetwork.rotate({
-        maxAttempts: 10,
+        maxAttempts: 18,
         cliPath,
-        skipBestAvailable: Boolean(prevUpstream),
+        skipBestAvailable: false,
         verifyCliQuota: true,
         excludeAccounts: standbyProxy?.jwt ? [standbyProxy.jwt] : [],
         commitActive: true,
@@ -486,6 +492,7 @@ async function performRotationByStrategy() {
         await psiphon.stop();
         activeUrnetworkJwt = urRes.jwt || "";
         activeUrnetworkClientId = urRes.clientId || "";
+        activeUrnetworkLocationId = urRes.locationId || "";
         const lbl = `urnetwork (${urRes.location}) -> ${maskProxyUrl(urRes.httpUrl)}`;
         await attachVerifiedRoute(urRes.httpUrl, lbl, { statusLine: "HTTP/1.1 200 OK", allowDirect: false });
         lastRotationVerifiedClean = Boolean(urRes.cliVerified);
@@ -744,10 +751,14 @@ function getSessionCapEntry(sessionId) {
   const limitEntry = sessionImmediateLimitMap.get(sessionId) || {
     lastNonErrorId: progressBefore?.latestNonErrorAssistantId || "",
     consecutiveVerifiedCaps: 0,
+    lastAttemptAt: 0,
   };
   const curNonErr = progressBefore?.latestNonErrorAssistantId || "";
   if (curNonErr && curNonErr !== limitEntry.lastNonErrorId) {
     limitEntry.lastNonErrorId = curNonErr;
+    limitEntry.consecutiveVerifiedCaps = 0;
+  }
+  if (limitEntry.lastAttemptAt && Date.now() - limitEntry.lastAttemptAt > 90 * 1000) {
     limitEntry.consecutiveVerifiedCaps = 0;
   }
   sessionImmediateLimitMap.set(sessionId, limitEntry);
@@ -787,15 +798,26 @@ async function drainPendingSessionsAfterRotate(triggerLine, incomingSid, isStart
       const st = sessionImmediateLimitMap.get(sid) || {
         lastNonErrorId: capState?.progressBefore?.latestNonErrorAssistantId || "",
         consecutiveVerifiedCaps: 0,
+        lastAttemptAt: 0,
       };
       st.consecutiveVerifiedCaps += 1;
+      st.lastAttemptAt = Date.now();
       sessionImmediateLimitMap.set(sid, st);
     }
   }
 }
 
+let pendingLimitTrigger = null;
+
 async function handleAutoRotateOnLimit(triggerLine) {
-  if (!rateLimitGuard.canTrigger()) return;
+  if (!rateLimitGuard.canTrigger()) {
+    const lineStr = String(triggerLine || "");
+    if (lineStr && !lineStr.includes("pending-queue-drain")) {
+      pendingLimitTrigger = { line: lineStr, ts: Date.now() };
+    }
+    return;
+  }
+  pendingLimitTrigger = null;
   rateLimitGuard.markStart();
   if (retryRotateTimer) {
     clearTimeout(retryRotateTimer);
@@ -828,7 +850,7 @@ async function handleAutoRotateOnLimit(triggerLine) {
     ) {
       if (sessionRecovery) sessionRecovery.pendingTakeAll();
       pushLog(
-        `[auto-rotate] session ${incomingSid} hit quota across ${capCheck.limitEntry.consecutiveVerifiedCaps} consecutive clean IPs with no progress (upstream session cap on CLI 2.6.4); paused auto-retry before wasting more IPs.`
+        `[auto-rotate] session ${incomingSid} hit quota across ${capCheck.limitEntry.consecutiveVerifiedCaps} consecutive clean IPs with no progress (consecutive verified-IP quota refusals); paused auto-retry while staying in ${incomingSid}.`
       );
       return;
     }
@@ -838,6 +860,11 @@ async function handleAutoRotateOnLimit(triggerLine) {
         maxWaitMs: 12000,
         shouldAbort: () => appQuitting,
       });
+    }
+
+    if (!isStartupCheck && activeUrnetworkLocationId) {
+      const burnMs = activeUrnetworkLocationId === "best-available" ? 90 * 1000 : 8 * 60 * 1000;
+      urnetwork.markLocationBurned(activeUrnetworkLocationId, burnMs);
     }
 
     const summary = await performRotationByStrategy();
@@ -879,24 +906,34 @@ async function handleAutoRotateOnLimit(triggerLine) {
       lastRotationVerifiedClean
     );
     setTimeout(() => void prewarmStandbyProxy(), 1200);
-    const ipRes = await refreshAndBroadcastIp();
-    if (ipRes.ok) pushLog(`[auto-rotate] current IP: ${ipRes.ip}`);
-    if (mainWindow && !mainWindow.isDestroyed()) {
-      mainWindow.webContents.send("studio:autoRotated", {
-        summary,
-        ip: ipRes.ip || null,
-        at: new Date().toISOString(),
-      });
-    }
+    void (async () => {
+      try {
+        const ipRes = await refreshAndBroadcastIp();
+        if (ipRes.ok) pushLog(`[auto-rotate] current IP: ${ipRes.ip}`);
+        if (mainWindow && !mainWindow.isDestroyed()) {
+          mainWindow.webContents.send("studio:autoRotated", {
+            summary,
+            ip: ipRes.ip || null,
+            at: new Date().toISOString(),
+          });
+        }
+      } catch {}
+    })();
   } finally {
     rateLimitGuard.markEnd();
-    if (hasDeferredPending && !retryRotateTimer) {
+    const queuedTrigger =
+      pendingLimitTrigger && pendingLimitTrigger.ts > lastRotationCompletedAt
+        ? pendingLimitTrigger.line
+        : "";
+    pendingLimitTrigger = null;
+    if ((hasDeferredPending || queuedTrigger) && !retryRotateTimer) {
+      const nextLine = queuedTrigger || "[auto-rotate] pending-queue-drain";
       retryRotateTimer = setTimeout(() => {
         retryRotateTimer = null;
         if (!appQuitting && settings.autoRotateOnLimit !== false && rateLimitGuard.canTrigger()) {
-          void handleAutoRotateOnLimit("[auto-rotate] pending-queue-drain");
+          void handleAutoRotateOnLimit(nextLine);
         }
-      }, 600);
+      }, 900);
     }
   }
 }

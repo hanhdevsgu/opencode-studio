@@ -6,17 +6,20 @@ const {
   ACTIVE_AGENTS_PATH,
   DATA_HOME,
   OPENCODE_CONFIG_DIR,
+  PROFILE_ROOT,
   STATE_HOME,
   ensureServiceAuth,
   getIsolatedXdgEnv,
 } = require("./profileManager");
+const { ensureEgressPlugin, disableEgressPlugin } = require("./egressPlugin");
 
 const WARM_META_PATH = path.join(STATE_HOME, "opencode", "warm-meta.json");
 const STATE_SERVICE_JSON_PATH = path.join(STATE_HOME, "opencode", "service.json");
 const OPENCODE_LOG_PATH = path.join(DATA_HOME, "opencode", "log", "opencode.log");
+const EGRESS_EPOCH_PATH = path.join(PROFILE_ROOT, "egress-epoch");
 
 function isForeignInfiniteCliDir(name = "") {
-  return /rune|infinite/i.test(String(name || ""));
+  return /\brune\b/i.test(String(name || ""));
 }
 
 function resolveOpenCodeCliPath(overridePath = "") {
@@ -29,6 +32,7 @@ function resolveOpenCodeCliPath(overridePath = "") {
   const programsDir = path.join(localAppData, "Programs");
   const candidates = [
     process.env.OPENCODE_CLI_PATH,
+    path.join(programsDir, "OpenCode-Infinite", "opencode-cli.exe"),
     path.join(programsDir, "OpenCode-Official", "opencode-cli.exe"),
     path.join(programsDir, "OpenCode", "opencode-cli.exe"),
     path.join(programsDir, "OpenCode", "resources", "opencode-cli.exe"),
@@ -285,11 +289,14 @@ class OpenCodeServerManager {
     const activeProxyUrl = String(proxiedEnv.ALL_PROXY || proxiedEnv.HTTPS_PROXY || proxiedEnv.HTTP_PROXY || "").trim();
     const agentsIsolated = fs.existsSync(ACTIVE_AGENTS_PATH);
 
+    const isInfiniteCli = /OpenCode-Infinite/i.test(String(this.cliPath || ""));
+
     if (!forceRestart) {
       const probe = await probeApiInfo(this.port, this.authToken, 650);
       const meta = readWarmMeta();
       const metaMatches =
         meta &&
+        Boolean(meta.egressPlugin) === !isInfiniteCli &&
         !/^socks/i.test(String(meta.proxyUrl || "")) &&
         Number(meta.port) === this.port &&
         Boolean(meta.agentsIsolated) === agentsIsolated &&
@@ -311,9 +318,20 @@ class OpenCodeServerManager {
     this.status = "starting";
     this.emitStatus();
 
+    try {
+      if (isInfiniteCli) {
+        disableEgressPlugin(OPENCODE_CONFIG_DIR);
+      } else {
+        ensureEgressPlugin(OPENCODE_CONFIG_DIR);
+      }
+    } catch (err) {
+      this.log(`[studio] egress plugin setup warning: ${err.message}`);
+    }
+
     const env = {
       ...proxiedEnv,
       OPENCODE_CONFIG_DIR,
+      OPENCODE_EGRESS_EPOCH_FILE: EGRESS_EPOCH_PATH,
       OPENCODE_SERVER_PASSWORD: this.authToken,
       OPENCODE_DISABLE_AUTOUPDATE: "1",
       OPENCODE_DISABLE_CLAUDE_CODE: "1",
@@ -393,6 +411,7 @@ class OpenCodeServerManager {
         pid: this.warmPid,
         port: this.port,
         cliPath: this.cliPath,
+        egressPlugin: !isInfiniteCli,
         agentsIsolated,
         proxyUrl: activeProxyUrl,
       });
