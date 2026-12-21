@@ -41,11 +41,12 @@ function resolveYouTubeStreamUrls(url, timeoutMs = 15000) {
     const args = [
       "--no-cache-dir",
       "--no-playlist",
+      "--force-ipv4",
       "--js-runtimes",
       "node",
       "-g",
       "-f",
-      "136+140/298+140/137+140/299+140/bestvideo[vcodec^=avc1]+bestaudio[acodec^=mp4a]/best",
+      "248+251/247+251/bestvideo[vcodec^=vp9]+bestaudio[acodec=opus]/136+140/298+140/137+140/299+140/bestvideo[vcodec^=avc1]+bestaudio[acodec^=mp4a]/best",
       url,
     ];
 

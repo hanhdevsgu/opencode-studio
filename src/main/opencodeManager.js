@@ -353,6 +353,10 @@ class OpenCodeServerManager {
         this.child = null;
       }
       if (!wasExpected) {
+        if (code === 0 && this.status === "starting") {
+          this.log("[studio] launcher exited with code 0 while starting; waiting for API readiness...");
+          return;
+        }
         this.status = "error";
         this.lastError = `Exited with code ${code ?? signal}`;
         this.log(`[studio] process exited unexpectedly (${this.lastError})`);
