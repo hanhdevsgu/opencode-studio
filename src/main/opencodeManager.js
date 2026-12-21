@@ -160,6 +160,13 @@ class OpenCodeServerManager {
     this.authToken = "";
     this.cliPath = "";
     this.lastError = null;
+    this._lifecycleQueue = Promise.resolve();
+  }
+
+  _enqueueLifecycle(fn) {
+    const next = this._lifecycleQueue.then(fn, fn);
+    this._lifecycleQueue = next.catch(() => {});
+    return next;
   }
 
   emitStatus() {
@@ -263,7 +270,11 @@ class OpenCodeServerManager {
     }
   }
 
-  async start({ port, cliPathOverride, proxyRotator, forceRestart = false }) {
+  start(opts) {
+    return this._enqueueLifecycle(() => this._startInternal(opts));
+  }
+
+  async _startInternal({ port, cliPathOverride, proxyRotator, forceRestart = false }) {
     this.port = Number(port) || 28900;
     this.authToken = ensureServiceAuth(this.port);
     this.cliPath = resolveOpenCodeCliPath(cliPathOverride);
@@ -295,7 +306,7 @@ class OpenCodeServerManager {
       }
     }
 
-    await this.stop(true);
+    await this._stopInternal(true);
 
     this.status = "starting";
     this.emitStatus();
@@ -341,6 +352,7 @@ class OpenCodeServerManager {
     this.child = child;
 
     child.on("error", (err) => {
+      if (this.child !== child) return;
       this.lastError = err.message;
       this.status = "error";
       this.log(`[studio] process error: ${err.message}`);
@@ -349,9 +361,11 @@ class OpenCodeServerManager {
 
     child.on("exit", (code, signal) => {
       const wasExpected = this.status === "stopping" || this.status === "stopped";
-      if (this.child === child) {
+      const isCurrent = this.child === child;
+      if (isCurrent) {
         this.child = null;
       }
+      if (!isCurrent) return;
       if (!wasExpected) {
         if (code === 0 && this.status === "starting") {
           this.log("[studio] launcher exited with code 0 while starting; waiting for API readiness...");
@@ -402,7 +416,11 @@ class OpenCodeServerManager {
     this.child = null;
   }
 
-  async stop(killWarm = true) {
+  stop(killWarm = true) {
+    return this._enqueueLifecycle(() => this._stopInternal(killWarm));
+  }
+
+  async _stopInternal(killWarm = true) {
     this.stopLogTailer();
     const pidsToKill = new Set();
 

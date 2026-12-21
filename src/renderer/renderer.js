@@ -316,15 +316,22 @@ function playDirectStreams(streamUrls, resumeSec = 0) {
   const sec = Math.max(0, Math.floor(Number(resumeSec) || 0));
   pendingResumeTime = sec;
   const frag = sec > 0 ? `#t=${sec}` : "";
+  bgVideo.pause();
+  bgAudio.pause();
   bgVideo.src = `${streamUrls.videoUrl}${frag}`;
+  bgVideo.load();
   if (streamUrls.audioUrl) {
     bgAudio.src = `${streamUrls.audioUrl}${frag}`;
+    bgAudio.load();
   } else {
-    bgAudio.pause();
     bgAudio.removeAttribute("src");
+    bgAudio.load();
   }
   applyAudioToActivePlayer();
   applyVideoEnabledState(videoEnabledState, false);
+  if (videoEnabledState) {
+    bgVideo.play().catch(() => {});
+  }
 }
 
 rngVideoSeek.addEventListener("mousedown", () => { isSeeking = true; });

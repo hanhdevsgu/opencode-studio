@@ -901,10 +901,36 @@ async function handleAutoRotateOnLimit(triggerLine) {
   }
 }
 
+let serverEverRan = false;
+let lastServerAutoRecoverAt = 0;
+let serverRecoverTimer = null;
+
 const serverManager = new OpenCodeServerManager({
   onStatus: (status) => {
-    if (status?.status === "running" && sessionRecovery && !appQuitting) {
-      sessionRecovery.start();
+    if (status?.status === "running") {
+      serverEverRan = true;
+      if (sessionRecovery && !appQuitting) {
+        sessionRecovery.start();
+      }
+    } else if (
+      status?.status === "error" &&
+      !appQuitting &&
+      (serverEverRan || String(status?.lastError || "") === "Exited with code 0") &&
+      Date.now() - lastServerAutoRecoverAt > 8000 &&
+      !serverRecoverTimer
+    ) {
+      lastServerAutoRecoverAt = Date.now();
+      pushLog(`[studio] server interrupted (${status.lastError || "error"}); auto-recovering...`);
+      serverRecoverTimer = setTimeout(() => {
+        serverRecoverTimer = null;
+        if (!appQuitting) {
+          void serverManager.start({
+            port: settings.port,
+            cliPathOverride: settings.cliPathOverride,
+            proxyRotator: getEffectiveProxyRotator(),
+          });
+        }
+      }, 600);
     }
     if (mainWindow && !mainWindow.isDestroyed()) {
       mainWindow.webContents.send("studio:serverStatus", status);
@@ -992,19 +1018,37 @@ function getWindowIconPath() {
 function ensureDesktopShortcutIcon() {
   if (process.platform !== "win32") return;
   const icoPath = path.join(__dirname, "..", "renderer", "assets", "opencode-icon.ico");
-  const lnkPath = path.join(os.homedir(), "Desktop", "OpenCode.lnk");
-  if (!fs.existsSync(icoPath) || !fs.existsSync(lnkPath)) return;
+  if (!fs.existsSync(icoPath)) return;
+
+  const appRoot = app.getAppPath();
+  const exePath = process.execPath;
+  const isSourceElectron = /[\\/]electron\.exe$/i.test(exePath);
+  const startMenuDir = path.join(process.env.APPDATA || path.join(os.homedir(), "AppData", "Roaming"), "Microsoft", "Windows", "Start Menu", "Programs");
+  const targets = [
+    path.join(os.homedir(), "Desktop", "OpenCode.lnk"),
+    ...(fs.existsSync(startMenuDir) ? [path.join(startMenuDir, "OpenCode.lnk")] : []),
+  ];
+
   const { execFile } = require("node:child_process");
-  const ps = [
-    "$sh = New-Object -ComObject WScript.Shell;",
-    `$lnk = $sh.CreateShortcut('${lnkPath.replace(/'/g, "''")}');`,
-    "$cur = ($lnk.IconLocation -split ',')[0].Trim();",
-    "if (-not $cur -or $cur -match 'electron\\.exe' -or -not (Test-Path $cur)) {",
-    `  $lnk.IconLocation = '${icoPath.replace(/'/g, "''")},0';`,
-    "  $lnk.Save();",
-    "}",
-  ].join(" ");
-  execFile("powershell.exe", ["-NoProfile", "-Command", ps], { windowsHide: true }, () => {});
+  const esc = (s) => String(s || "").replace(/'/g, "''");
+  const commands = ["$sh = New-Object -ComObject WScript.Shell;"];
+  for (const lnkPath of targets) {
+    commands.push(
+      `$p = '${esc(lnkPath)}';`,
+      "$exists = Test-Path -LiteralPath $p;",
+      "$lnk = $sh.CreateShortcut($p);",
+      `$curTarget = [string]$lnk.TargetPath;`,
+      `$curArgs = [string]$lnk.Arguments;`,
+      `$curIcon = ($lnk.IconLocation -split ',')[0].Trim();`,
+      "$changed = $false;",
+      isSourceElectron
+        ? `if (-not $exists -or -not (Test-Path -LiteralPath $curTarget) -or $curTarget -match 'OpenCode Rune|OpenCode-Infinite') { $lnk.TargetPath = '${esc(exePath)}'; $lnk.Arguments = '.'; $lnk.WorkingDirectory = '${esc(appRoot)}'; $changed = $true; }`
+        : `if (-not $exists) { $lnk.TargetPath = '${esc(exePath)}'; $lnk.WorkingDirectory = '${esc(path.dirname(exePath))}'; $changed = $true; }`,
+      `if (-not $curIcon -or $curIcon -match 'electron\\.exe' -or -not (Test-Path -LiteralPath $curIcon)) { $lnk.IconLocation = '${esc(icoPath)},0'; $changed = $true; }`,
+      "if ($changed) { $lnk.Save(); }"
+    );
+  }
+  execFile("powershell.exe", ["-NoProfile", "-Command", commands.join(" ")], { windowsHide: true }, () => {});
 }
 
 function createWindow() {
@@ -1347,6 +1391,7 @@ ipcMain.handle("studio:setYoutubeVideo", async (_ev, rawUrl) => {
     throw new Error("Link YouTube không hợp lệ");
   }
 
+  cachedStartupStream = null;
   settings = writeStudioSettings({
     ...settings,
     videoPathOverride: "",
@@ -1354,10 +1399,12 @@ ipcMain.handle("studio:setYoutubeVideo", async (_ev, rawUrl) => {
     videoTime: 0,
     videoEnabled: true,
     lastYoutubeUrl: url,
+    cachedStream: null,
   });
 
   const resolved = await resolveYouTubeStreamUrls(`https://www.youtube.com/watch?v=${videoId}`);
   if (resolved.ok) {
+    cachedStartupStream = { videoUrl: resolved.videoUrl, audioUrl: resolved.audioUrl };
     settings = writeStudioSettings({
       ...settings,
       cachedStream: {
@@ -1583,6 +1630,10 @@ app.whenReady().then(async () => {
 
 app.on("before-quit", () => {
   appQuitting = true;
+  if (serverRecoverTimer) {
+    clearTimeout(serverRecoverTimer);
+    serverRecoverTimer = null;
+  }
   if (sessionRecovery) sessionRecovery.stop();
   publicProxyPool.stopBackgroundHarvester();
   if (autoRotateTimer) {

@@ -920,6 +920,7 @@ test("resolveOpenCodeCliPath ignores OpenCode Rune/Infinite directories unless e
 
     const mgrSrc = fs.readFileSync(path.join(__dirname, "..", "src", "main", "opencodeManager.js"), "utf8");
     assert.ok(mgrSrc.includes("String(meta.cliPath || \"\") === String(this.cliPath || \"\")"), "warm attach must check cliPath");
+    assert.ok(mgrSrc.includes("_enqueueLifecycle"), "OpenCodeServerManager should serialize start/stop lifecycle calls");
   } finally {
     if (prevLocal === undefined) delete process.env.LOCALAPPDATA;
     else process.env.LOCALAPPDATA = prevLocal;
