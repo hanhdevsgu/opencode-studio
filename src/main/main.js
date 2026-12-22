@@ -264,10 +264,12 @@ async function verifyAndAttachUpstream(url, label, { checkCliQuota = true, skipH
   }
   if (checkCliQuota) {
     const cliPath = resolveOpenCodeCliPath(settings.cliPathOverride);
-    const cliRes = await probeOpencodeCliQuota(url, cliPath, 10000);
+    const cliRes = await probeOpencodeCliQuota(url, cliPath, 20000);
     if (!cliRes.ok) {
       pushLog(`[gate] rejected ${label} (cli:${cliRes.reason})`);
-      publicProxyPool.markBurned(url);
+      if (/429-limit/i.test(cliRes.reason || "")) {
+        publicProxyPool.markBurned(url);
+      }
       return false;
     }
   }
@@ -352,7 +354,21 @@ async function tryPopStandbyProxy(details) {
   return "";
 }
 
+let activeRotationPromise = null;
+
 async function performRotationByStrategy() {
+  if (activeRotationPromise) {
+    return activeRotationPromise;
+  }
+  activeRotationPromise = performRotationByStrategyInner();
+  try {
+    return await activeRotationPromise;
+  } finally {
+    activeRotationPromise = null;
+  }
+}
+
+async function performRotationByStrategyInner() {
   const strategy = settings.autoRotateStrategy || "warp";
   const details = [];
   const prevUpstream = activeBuiltInWarpUrl;
@@ -401,7 +417,8 @@ async function performRotationByStrategy() {
           details.push(`proxy -> ${maskProxyUrl(candidate)}`);
           return details.join(" | ");
         }
-        proxyBurnedUntilMap.set(candidate, Date.now() + PROXY_BURN_COOLDOWN_MS);
+        const failCooldown = publicProxyPool.isBurned(candidate) ? PROXY_BURN_COOLDOWN_MS : 30 * 1000;
+        proxyBurnedUntilMap.set(candidate, Date.now() + failCooldown);
         persistRouteHealth();
       }
     }

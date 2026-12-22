@@ -200,6 +200,9 @@ async function probeOpencodeCliQuota(proxyUrl, cliPath, timeoutMs = 12000) {
     child.stdout.on("data", (chunk) => {
       outBuf += chunk.toString("utf8");
       checkEarlyFail();
+      if (!settled && outBuf.trim().length >= 2 && !/Free usage limit|FreeUsageLimitError|Error:/i.test(outBuf)) {
+        finish({ ok: true, reason: "verified-ok" });
+      }
     });
 
     child.stderr.on("data", (chunk) => {
@@ -598,7 +601,7 @@ class UrnetworkManager {
         }
 
         if (verifyCliQuota && cliPath) {
-          const cliRes = await probeOpencodeCliQuota(proxyUrl, cliPath, 10000);
+          const cliRes = await probeOpencodeCliQuota(proxyUrl, cliPath, 16000);
           if (!cliRes.ok) {
             lastReason = `${locName} cli:${cliRes.reason}`;
             this.markLocationBurned(locKey, 8 * 60 * 1000);
