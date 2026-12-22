@@ -56,7 +56,7 @@ function readEpoch() {
 function mintTimePrefix() {
   const ms = BigInt(Date.now());
   const counter = BigInt(Math.floor(Math.random() * 4096));
-  const encoded = (ms * 4096n) + counter;
+  const encoded = ((1n << 48n) - 1n) - ((ms * 4096n) + counter);
   let out = "";
   for (let i = 0; i < 6; i++) {
     out += ((encoded >> BigInt(40 - 8 * i)) & 0xffn).toString(16).padStart(2, "0");
