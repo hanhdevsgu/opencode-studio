@@ -67,6 +67,12 @@
         <input type="checkbox" id="chkAgentsQuick" />
         <span class="slider"></span>
       </label>
+
+      <div class="pill-sep"></div>
+
+      <button id="btnOpenProxyModal" class="pill-btn" title="Cấu hình Proxy (SOCKS5 / HTTP / HTTPS)">
+        Proxy
+      </button>
     </div>
 
     <!-- Token & IP Popover (matches OpenCode Infinite layout) -->
@@ -188,6 +194,67 @@
             <span id="agentsSaveMsg" class="muted"></span>
           </div>
           <button id="btnSaveAgentsAll" class="btn btn-primary">Lưu .md &amp; Áp Dụng</button>
+        </footer>
+      </div>
+    </div>
+
+    <!-- Modal: Proxy Manager -->
+    <div id="modalProxy" class="modal-backdrop hidden">
+      <div class="modal glass">
+        <header class="modal-header">
+          <div class="modal-title-wrap">
+            <h2>Cấu Hình Proxy (SOCKS5 / HTTP / HTTPS)</h2>
+            <p class="muted">Chọn giao thức rồi paste thẳng proxy (hỗ trợ <code>ip:port:user:pass</code>, <code>ip:port</code> hoặc URL đầy đủ).</p>
+          </div>
+          <div class="header-actions">
+            <label class="switch-row">
+              <span id="proxyToggleLabel" class="badge-state">ON</span>
+              <span class="switch">
+                <input type="checkbox" id="chkProxyEnabled" />
+                <span class="slider"></span>
+              </span>
+            </label>
+            <button class="btn btn-ghost modal-close" data-close="modalProxy">Đóng</button>
+          </div>
+        </header>
+
+        <div class="modal-body">
+          <label class="field">
+            <span>Thêm nhanh Proxy (tự gắn loại đã chọn nếu chưa có tiền tố)</span>
+            <div class="input-with-btn">
+              <select id="selProxyProto" class="proto-select" aria-label="Loại Proxy">
+                <option value="socks5">SOCKS5</option>
+                <option value="http">HTTP</option>
+                <option value="https">HTTPS</option>
+              </select>
+              <input type="text" id="inpProxyQuick" placeholder="Paste ip:port:user:pass vào đây rồi bấm Thêm..." />
+              <button id="btnAddProxy" class="btn btn-primary nowrap-btn">Thêm</button>
+            </div>
+          </label>
+
+          <label class="field">
+            <span>Danh sách Proxy (mỗi dòng 1 proxy — dùng làm pool xoay / fallback)</span>
+            <textarea
+              id="txtProxiesRaw"
+              class="proxy-editor"
+              rows="7"
+              spellcheck="false"
+              placeholder="socks5://user:pass@ip:port&#10;http://user:pass@ip:port&#10;https://user:pass@ip:port"
+            ></textarea>
+          </label>
+
+          <label class="field">
+            <span>Key ProxyXoay (tùy chọn — bỏ trống nếu dùng proxy riêng hoặc URnetwork miễn phí)</span>
+            <input type="text" id="inpProxyXoayKey" placeholder="Nhập key proxyxoay.shop nếu có..." />
+          </label>
+        </div>
+
+        <footer class="modal-footer">
+          <div class="header-actions">
+            <button id="btnRotateProxyNow" class="btn btn-ghost">Xoay IP Ngay</button>
+            <span id="proxySaveMsg" class="muted"></span>
+          </div>
+          <button id="btnSaveProxyAll" class="btn btn-primary">Lưu &amp; Áp Dụng</button>
         </footer>
       </div>
     </div>

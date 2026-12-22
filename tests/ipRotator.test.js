@@ -1000,3 +1000,16 @@ test("egressPlugin writes valid plugin, registers opencode.json without clobberi
     fs.rmSync(tmp, { recursive: true, force: true });
   }
 });
+
+test("parseProxyList applies defaultProtocol to bare entries while preserving explicit schemes", () => {
+  const res = parseProxyList(
+    "113.190.254.123:26914:V46Zws:r1Q4kt\nhttp://anhsoi:anhsoi@160.22.172.238:30910\n10.0.0.2:1080",
+    "socks5"
+  );
+  assert.deepEqual(res.invalid, []);
+  assert.deepEqual(res.valid, [
+    "socks5://V46Zws:r1Q4kt@113.190.254.123:26914",
+    "http://anhsoi:anhsoi@160.22.172.238:30910",
+    "socks5://10.0.0.2:1080",
+  ]);
+});

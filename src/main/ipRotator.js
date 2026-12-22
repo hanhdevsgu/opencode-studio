@@ -9,12 +9,16 @@ const SUPPORTED_PROTOCOLS = new Set(["http:", "https:", "socks4:", "socks5:"]);
 
 /**
  * Parse a newline/comma-separated list of proxy URLs into validated normalized strings.
- * Bare host:port entries default to http://.
+ * Bare host:port entries default to defaultProtocol (http by default).
  */
-function parseProxyList(rawText) {
+function parseProxyList(rawText, defaultProtocol = "http") {
   if (typeof rawText !== "string" || !rawText.trim()) {
     return { valid: [], invalid: [] };
   }
+
+  const fallbackProto = SUPPORTED_PROTOCOLS.has(`${String(defaultProtocol || "http").toLowerCase().replace(/:$/, "")}:`)
+    ? String(defaultProtocol || "http").toLowerCase().replace(/:$/, "")
+    : "http";
 
   const lines = rawText
     .split(/[\r\n,]+/)
@@ -31,9 +35,9 @@ function parseProxyList(rawText) {
       const hostPortUserPass = entry.match(/^([^:\s@]+):(\d{1,5}):([^:\s@]+):(.+)$/);
       if (hostPortUserPass) {
         const [, h, p, u, pw] = hostPortUserPass;
-        candidate = `http://${encodeURIComponent(u)}:${encodeURIComponent(pw)}@${h}:${p}`;
+        candidate = `${fallbackProto}://${encodeURIComponent(u)}:${encodeURIComponent(pw)}@${h}:${p}`;
       } else {
-        candidate = `http://${entry}`;
+        candidate = `${fallbackProto}://${entry}`;
       }
     }
     try {
