@@ -467,6 +467,11 @@ body {
   transform: scale(0.98);
 }
 
+.btn:disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
+}
+
 .btn-primary {
   background: #fafafa;
   color: #09090b;

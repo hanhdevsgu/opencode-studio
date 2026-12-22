@@ -1076,8 +1076,23 @@ btnSaveProxyAll.addEventListener("click", async () => {
 
 btnRotateProxyNow.addEventListener("click", async () => {
   btnRotateProxyNow.disabled = true;
-  proxySaveMsg.textContent = "Đang xoay IP...";
+  const rawLines = txtProxiesRaw.value
+    .split(/[\r\n,]+/)
+    .map((line) => line.trim())
+    .filter((line) => line && !line.startsWith("#"));
+  proxySaveMsg.textContent = rawLines.length > 0 ? "Đang nhận diện & xoay IP..." : "Đang xoay IP...";
   try {
+    if (rawLines.length > 0 || inpProxyXoayKey.value.trim()) {
+      const saveRes = await window.studioApi.saveSettings({
+        proxyEnabled: chkProxyEnabled.checked,
+        proxiesRaw: rawLines.join("\n"),
+        proxyXoayKey: inpProxyXoayKey.value.trim(),
+        autoRotateStrategy: "proxy-then-warp",
+      });
+      if (saveRes?.settings?.proxiesRaw !== undefined) {
+        txtProxiesRaw.value = saveRes.settings.proxiesRaw;
+      }
+    }
     await window.studioApi.rotateProxy();
     proxySaveMsg.textContent = "Đã xoay sang route mới.";
   } catch (err) {
