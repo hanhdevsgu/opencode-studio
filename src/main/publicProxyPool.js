@@ -312,6 +312,44 @@ function verifyProxyForOpenCode(url, timeoutMs = 4500) {
   return probeHttpProxyForOpenCode(url, timeoutMs);
 }
 
+function buildProxyCandidateUrl(rawEntry, scheme = "http") {
+  const entry = String(rawEntry || "").trim();
+  if (!entry || entry.startsWith("#")) return "";
+  if (/^[a-z0-9+.-]+:\/\//i.test(entry)) return entry;
+  const hostPortUserPass = entry.match(/^([^:\s@]+):(\d{1,5}):([^:\s@]+):(.+)$/);
+  if (hostPortUserPass) {
+    const [, h, p, u, pw] = hostPortUserPass;
+    return `${scheme}://${encodeURIComponent(u)}:${encodeURIComponent(pw)}@${h}:${p}`;
+  }
+  return `${scheme}://${entry}`;
+}
+
+async function detectProxyProtocol(rawEntry, timeoutMs = 4500) {
+  const entry = String(rawEntry || "").trim();
+  if (!entry || entry.startsWith("#")) return "";
+  if (/^[a-z0-9+.-]+:\/\//i.test(entry)) return entry;
+
+  const httpUrl = buildProxyCandidateUrl(entry, "http");
+  const socks5Url = buildProxyCandidateUrl(entry, "socks5");
+  const [httpRes, socks5Res] = await Promise.all([
+    verifyProxyForOpenCode(httpUrl, timeoutMs),
+    verifyProxyForOpenCode(socks5Url, timeoutMs),
+  ]);
+  if (httpRes && httpRes.ok) return httpUrl;
+  if (socks5Res && socks5Res.ok) return socks5Url;
+  return httpUrl;
+}
+
+async function autoDetectProxyList(rawText, timeoutMs = 4500) {
+  if (typeof rawText !== "string" || !rawText.trim()) return "";
+  const lines = rawText
+    .split(/[\r\n,]+/)
+    .map((line) => line.trim())
+    .filter((line) => line && !line.startsWith("#"));
+  const resolved = await Promise.all(lines.map((line) => detectProxyProtocol(line, timeoutMs)));
+  return [...new Set(resolved.filter(Boolean))].join("\n");
+}
+
 class PublicProxyPool {
   constructor(onLog = () => {}) {
     this.onLog = typeof onLog === "function" ? onLog : () => {};
@@ -480,4 +518,7 @@ module.exports = {
   probeHttpProxyForOpenCode,
   probeSocks5ProxyForOpenCode,
   probeSocks4ProxyForOpenCode,
+  buildProxyCandidateUrl,
+  detectProxyProtocol,
+  autoDetectProxyList,
 };

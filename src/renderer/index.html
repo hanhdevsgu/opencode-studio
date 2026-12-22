@@ -203,8 +203,8 @@
       <div class="modal glass">
         <header class="modal-header">
           <div class="modal-title-wrap">
-            <h2>Cấu Hình Proxy (SOCKS5 / HTTP / HTTPS)</h2>
-            <p class="muted">Chọn giao thức rồi paste thẳng proxy (hỗ trợ <code>ip:port:user:pass</code>, <code>ip:port</code> hoặc URL đầy đủ).</p>
+            <h2>Cấu Hình Proxy (Tự Nhận Diện HTTP / SOCKS5)</h2>
+            <p class="muted">Chỉ cần paste proxy (<code>ip:port:user:pass</code>, <code>ip:port</code> hoặc URL) — app tự nhận diện loại proxy và tự xoay sang WARP/URnetwork khi hết.</p>
           </div>
           <div class="header-actions">
             <label class="switch-row">
@@ -220,26 +220,13 @@
 
         <div class="modal-body">
           <label class="field">
-            <span>Thêm nhanh Proxy (tự gắn loại đã chọn nếu chưa có tiền tố)</span>
-            <div class="input-with-btn">
-              <select id="selProxyProto" class="proto-select" aria-label="Loại Proxy">
-                <option value="socks5">SOCKS5</option>
-                <option value="http">HTTP</option>
-                <option value="https">HTTPS</option>
-              </select>
-              <input type="text" id="inpProxyQuick" placeholder="Paste ip:port:user:pass vào đây rồi bấm Thêm..." />
-              <button id="btnAddProxy" class="btn btn-primary nowrap-btn">Thêm</button>
-            </div>
-          </label>
-
-          <label class="field">
-            <span>Danh sách Proxy (mỗi dòng 1 proxy — dùng làm pool xoay / fallback)</span>
+            <span>Danh sách Proxy (mỗi dòng 1 proxy — paste trực tiếp vào đây, không cần chọn loại)</span>
             <textarea
               id="txtProxiesRaw"
               class="proxy-editor"
-              rows="7"
+              rows="8"
               spellcheck="false"
-              placeholder="socks5://user:pass@ip:port&#10;http://user:pass@ip:port&#10;https://user:pass@ip:port"
+              placeholder="Paste thẳng danh sách proxy vào đây (mỗi dòng 1 proxy):&#10;160.191.240.152:23332:wjudaY:oVURcE&#10;113.190.254.123:26914:V46Zws:r1Q4kt"
             ></textarea>
           </label>
 

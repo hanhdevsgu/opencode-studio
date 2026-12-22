@@ -40,9 +40,6 @@ const agentsToggleLabel = document.getElementById("agentsToggleLabel");
 
 const chkProxyEnabled = document.getElementById("chkProxyEnabled");
 const proxyToggleLabel = document.getElementById("proxyToggleLabel");
-const selProxyProto = document.getElementById("selProxyProto");
-const inpProxyQuick = document.getElementById("inpProxyQuick");
-const btnAddProxy = document.getElementById("btnAddProxy");
 const txtProxiesRaw = document.getElementById("txtProxiesRaw");
 const inpProxyXoayKey = document.getElementById("inpProxyXoayKey");
 const btnRotateProxyNow = document.getElementById("btnRotateProxyNow");
@@ -1033,70 +1030,34 @@ rngVolume.addEventListener("input", () => {
   persistAudioSettings();
 });
 
-function formatProxyWithProto(rawLine, defaultProto) {
-  const entry = String(rawLine || "").trim();
-  if (!entry || entry.startsWith("#")) return "";
-  if (/^[a-z0-9+.-]+:\/\//i.test(entry)) return entry;
-  const proto = String(defaultProto || "http").toLowerCase();
-  const hostPortUserPass = entry.match(/^([^:\s@]+):(\d{1,5}):([^:\s@]+):(.+)$/);
-  if (hostPortUserPass) {
-    const [, h, p, u, pw] = hostPortUserPass;
-    return `${proto}://${encodeURIComponent(u)}:${encodeURIComponent(pw)}@${h}:${p}`;
-  }
-  return `${proto}://${entry}`;
-}
-
-function normalizeProxyBlock(rawText, defaultProto) {
-  const lines = String(rawText || "")
-    .split(/[\r\n,]+/)
-    .map((line) => formatProxyWithProto(line, defaultProto))
-    .filter(Boolean);
-  return [...new Set(lines)];
-}
-
 function syncProxyToggleUi(enabled) {
   chkProxyEnabled.checked = Boolean(enabled);
   proxyToggleLabel.textContent = enabled ? "ON" : "OFF";
 }
-
-function appendQuickProxy() {
-  const proto = selProxyProto.value || "socks5";
-  const added = normalizeProxyBlock(inpProxyQuick.value, proto);
-  if (added.length === 0) return;
-  const current = normalizeProxyBlock(txtProxiesRaw.value, proto);
-  const merged = [...new Set([...current, ...added])];
-  txtProxiesRaw.value = merged.join("\n");
-  inpProxyQuick.value = "";
-  proxySaveMsg.textContent = `Đã thêm ${added.length} proxy (${proto.toUpperCase()}) — bấm Lưu & Áp Dụng.`;
-}
-
-btnAddProxy.addEventListener("click", appendQuickProxy);
-inpProxyQuick.addEventListener("keydown", (ev) => {
-  if (ev.key === "Enter") {
-    ev.preventDefault();
-    appendQuickProxy();
-  }
-});
 
 chkProxyEnabled.addEventListener("change", () => {
   syncProxyToggleUi(chkProxyEnabled.checked);
 });
 
 btnSaveProxyAll.addEventListener("click", async () => {
-  const proto = selProxyProto.value || "socks5";
-  const normalized = normalizeProxyBlock(txtProxiesRaw.value, proto);
-  txtProxiesRaw.value = normalized.join("\n");
+  const rawLines = txtProxiesRaw.value
+    .split(/[\r\n,]+/)
+    .map((line) => line.trim())
+    .filter((line) => line && !line.startsWith("#"));
   btnSaveProxyAll.disabled = true;
-  proxySaveMsg.textContent = "Đang lưu...";
+  proxySaveMsg.textContent = rawLines.length > 0 ? "Đang nhận diện loại proxy & lưu..." : "Đang lưu...";
   try {
     const res = await window.studioApi.saveSettings({
       proxyEnabled: chkProxyEnabled.checked,
-      proxiesRaw: txtProxiesRaw.value,
+      proxiesRaw: rawLines.join("\n"),
       proxyXoayKey: inpProxyXoayKey.value.trim(),
-      autoRotateStrategy: normalized.length > 0 || inpProxyXoayKey.value.trim() ? "proxy-then-warp" : "warp",
+      autoRotateStrategy: rawLines.length > 0 || inpProxyXoayKey.value.trim() ? "proxy-then-warp" : "warp",
     });
+    if (res?.settings?.proxiesRaw !== undefined) {
+      txtProxiesRaw.value = res.settings.proxiesRaw;
+    }
     const invalidCount = Array.isArray(res?.invalidProxies) ? res.invalidProxies.length : 0;
-    const validCount = res?.proxyState?.proxies?.length ?? normalized.length;
+    const validCount = res?.proxyState?.proxies?.length ?? 0;
     proxySaveMsg.textContent = invalidCount > 0
       ? `Đã lưu ${validCount} proxy (${invalidCount} dòng sai định dạng).`
       : `Đã lưu ${validCount} proxy.`;

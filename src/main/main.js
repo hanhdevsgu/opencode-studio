@@ -67,7 +67,7 @@ const {
 } = require("./profileManager");
 const { WarpTunnelManager } = require("./warpTunnel");
 const { UrnetworkManager, LocalProxyRelay, probeHttpConnect, probeOpencodeCliQuota } = require("./urnetwork");
-const { PublicProxyPool, verifyProxyForOpenCode } = require("./publicProxyPool");
+const { PublicProxyPool, verifyProxyForOpenCode, autoDetectProxyList } = require("./publicProxyPool");
 const { PsiphonManager } = require("./psiphonTunnel");
 const { TorManager } = require("./torTunnel");
 const { checkGitAutoUpdate } = require("./gitAutoUpdate");
@@ -862,6 +862,11 @@ async function handleAutoRotateOnLimit(triggerLine) {
       });
     }
 
+    if (!isStartupCheck && activeBuiltInWarpUrl && rotator.proxies.includes(activeBuiltInWarpUrl)) {
+      proxyBurnedUntilMap.set(activeBuiltInWarpUrl, Date.now() + PROXY_BURN_COOLDOWN_MS);
+      persistRouteHealth();
+    }
+
     if (!isStartupCheck && activeUrnetworkLocationId) {
       const burnMs = activeUrnetworkLocationId === "best-available" ? 90 * 1000 : 8 * 60 * 1000;
       urnetwork.markLocationBurned(activeUrnetworkLocationId, burnMs);
@@ -1231,7 +1236,10 @@ ipcMain.on("studio:saveVideoTimeSync", (ev, videoTime) => {
 });
 
 ipcMain.handle("studio:saveSettings", async (_ev, next) => {
-  const patch = next && typeof next === "object" ? next : {};
+  const patch = next && typeof next === "object" ? { ...next } : {};
+  if (Object.prototype.hasOwnProperty.call(patch, "proxiesRaw") && typeof patch.proxiesRaw === "string" && patch.proxiesRaw.trim()) {
+    patch.proxiesRaw = await autoDetectProxyList(patch.proxiesRaw, 4500);
+  }
   const mergedResult = mergeStudioSettings(settings, patch);
   settings = writeStudioSettings(mergedResult.settings);
   if (mergedResult.hasProxiesUpdate) {

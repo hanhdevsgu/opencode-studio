@@ -1013,3 +1013,19 @@ test("parseProxyList applies defaultProtocol to bare entries while preserving ex
     "socks5://10.0.0.2:1080",
   ]);
 });
+
+test("buildProxyCandidateUrl normalizes bare host:port:user:pass and preserves explicit schemes", () => {
+  const { buildProxyCandidateUrl } = require("../src/main/publicProxyPool");
+  assert.equal(
+    buildProxyCandidateUrl("160.191.240.152:23332:wjudaY:oVURcE", "http"),
+    "http://wjudaY:oVURcE@160.191.240.152:23332"
+  );
+  assert.equal(
+    buildProxyCandidateUrl("113.190.254.123:26914:V46Zws:r1Q4kt", "socks5"),
+    "socks5://V46Zws:r1Q4kt@113.190.254.123:26914"
+  );
+  assert.equal(
+    buildProxyCandidateUrl("socks5://user:pass@1.2.3.4:1080", "http"),
+    "socks5://user:pass@1.2.3.4:1080"
+  );
+});
