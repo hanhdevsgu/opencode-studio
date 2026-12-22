@@ -1100,6 +1100,12 @@ btnSaveProxyAll.addEventListener("click", async () => {
     proxySaveMsg.textContent = invalidCount > 0
       ? `Đã lưu ${validCount} proxy (${invalidCount} dòng sai định dạng).`
       : `Đã lưu ${validCount} proxy.`;
+    if (chkProxyEnabled.checked && validCount > 0) {
+      void window.studioApi.rotateProxy().catch(() => {});
+    }
+    if (invalidCount === 0) {
+      closeModal("modalProxy");
+    }
   } catch (err) {
     proxySaveMsg.textContent = `Lỗi lưu: ${err?.message || err}`;
   } finally {
